@@ -178,6 +178,7 @@ export default function App() {
                 video={activeVideo}
                 player={player}
                 savedProgress={progress.savedProgress}
+                loadedProgressVideoId={progress.loadedProgressVideoId}
                 sizeSetting={sizeSetting}
                 onSizeChange={setSizeSetting}
                 onDurationKnown={handleDurationKnown}

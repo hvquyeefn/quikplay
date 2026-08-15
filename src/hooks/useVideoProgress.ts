@@ -13,6 +13,10 @@ interface UseVideoProgressOptions {
 
 export function useVideoProgress({ videoId, videoRef, onSaved }: UseVideoProgressOptions) {
   const [savedProgress, setSavedProgress] = useState<VideoProgress | null>(null);
+  // Identifies the video for which `savedProgress` has finished loading. This
+  // avoids treating a previous video's value as the selected video's progress
+  // while IndexedDB is resolving the next lookup.
+  const [loadedProgressVideoId, setLoadedProgressVideoId] = useState<string | null>(null);
   const [isLoadingProgress, setIsLoadingProgress] = useState(false);
   const lastSaveRef = useRef(0);
 
@@ -20,6 +24,7 @@ export function useVideoProgress({ videoId, videoRef, onSaved }: UseVideoProgres
   useEffect(() => {
     if (!videoId) {
       setSavedProgress(null);
+      setLoadedProgressVideoId(null);
       return;
     }
     let cancelled = false;
@@ -27,7 +32,10 @@ export function useVideoProgress({ videoId, videoRef, onSaved }: UseVideoProgres
     progressStore
       .get(videoId)
       .then((progress) => {
-        if (!cancelled) setSavedProgress(progress ?? null);
+        if (!cancelled) {
+          setSavedProgress(progress ?? null);
+          setLoadedProgressVideoId(videoId);
+        }
       })
       .finally(() => {
         if (!cancelled) setIsLoadingProgress(false);
@@ -94,5 +102,5 @@ export function useVideoProgress({ videoId, videoRef, onSaved }: UseVideoProgres
     };
   }, [videoId, videoRef, persist]);
 
-  return { savedProgress, isLoadingProgress, persist };
+  return { savedProgress, loadedProgressVideoId, isLoadingProgress, persist };
 }

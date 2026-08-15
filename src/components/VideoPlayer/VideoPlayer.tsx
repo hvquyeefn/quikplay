@@ -17,6 +17,7 @@ interface VideoPlayerProps {
   video: LibraryVideo | null;
   player: ReturnType<typeof useVideoPlayer>;
   savedProgress: VideoProgress | null;
+  loadedProgressVideoId: string | null;
   sizeSetting: PlayerSizeSetting;
   onSizeChange: (setting: PlayerSizeSetting) => void;
   onDurationKnown: (videoId: string, duration: number) => void;
@@ -26,6 +27,7 @@ export function VideoPlayer({
   video,
   player,
   savedProgress,
+  loadedProgressVideoId,
   sizeSetting,
   onSizeChange,
   onDurationKnown,
@@ -53,8 +55,10 @@ export function VideoPlayer({
 
   const [resumeChoice, setResumeChoice] = useState<'pending' | 'resolved'>('resolved');
   const objectUrlRef = useRef<string | null>(null);
+  const resumeDecisionVideoIdRef = useRef<string | null>(null);
   const wrapperRef = useRef<HTMLDivElement>(null);
   const [isResizing, setIsResizing] = useState(false);
+  const [metadataVideoId, setMetadataVideoId] = useState<string | null>(null);
 
   // Load the selected file into the <video> element.
   useEffect(() => {
@@ -72,7 +76,9 @@ export function VideoPlayer({
 
       videoRef.current.src = url;
       videoRef.current.load();
-      setResumeChoice(savedProgress && savedProgress.progress > 1 && !savedProgress.completed ? 'pending' : 'resolved');
+      setMetadataVideoId(null);
+      resumeDecisionVideoIdRef.current = null;
+      setResumeChoice('resolved');
     }
 
     loadVideo();
@@ -91,13 +97,39 @@ export function VideoPlayer({
 
   const handleLoadedMetadata = useCallback(() => {
     if (video && videoRef.current) {
+      setMetadataVideoId(video.id);
       onDurationKnown(video.id, videoRef.current.duration);
     }
   }, [video, onDurationKnown, videoRef]);
 
+  // Wait for both the file metadata and the matching IndexedDB lookup. The
+  // latter is asynchronous, so deciding during file load can otherwise miss
+  // the saved position and incorrectly start at 0:00.
+  useEffect(() => {
+    if (
+      !video ||
+      metadataVideoId !== video.id ||
+      loadedProgressVideoId !== video.id ||
+      resumeDecisionVideoIdRef.current === video.id
+    ) {
+      return;
+    }
+
+    resumeDecisionVideoIdRef.current = video.id;
+    setResumeChoice(
+      savedProgress && savedProgress.videoId === video.id && savedProgress.progress > 1 && !savedProgress.completed
+        ? 'pending'
+        : 'resolved',
+    );
+  }, [video, metadataVideoId, loadedProgressVideoId, savedProgress]);
+
   const resumePlayback = useCallback(() => {
     if (videoRef.current && savedProgress) {
-      videoRef.current.currentTime = savedProgress.currentTime;
+      const duration = videoRef.current.duration;
+      videoRef.current.currentTime = Math.min(
+        Math.max(savedProgress.currentTime, 0),
+        Number.isFinite(duration) ? duration : savedProgress.currentTime,
+      );
     }
     setResumeChoice('resolved');
     videoRef.current?.play().catch(() => {});
