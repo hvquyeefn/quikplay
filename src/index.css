@@ -1,0 +1,61 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    @apply bg-base-950 text-neutral-200 antialiased;
+    font-family:
+      Inter,
+      -apple-system,
+      BlinkMacSystemFont,
+      'Segoe UI',
+      Roboto,
+      sans-serif;
+  }
+
+  ::selection {
+    @apply bg-accent/40;
+  }
+
+  * {
+    scrollbar-color: #3a3a3a #181818;
+    scrollbar-width: thin;
+  }
+
+  *::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: #181818;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background: #3a3a3a;
+    border-radius: 8px;
+  }
+
+  button:focus-visible,
+  input:focus-visible,
+  [tabindex]:focus-visible {
+    outline: 2px solid #7c5cff;
+    outline-offset: 2px;
+  }
+}
+
+@layer utilities {
+  .thumb-hover {
+    transition: transform 0.18s ease;
+  }
+  .thumb-hover:hover {
+    transform: scale(1.02);
+  }
+}
