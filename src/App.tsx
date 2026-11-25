@@ -114,10 +114,18 @@ export default function App() {
           player.togglePlay();
           break;
         case 'ArrowLeft':
+        case 'q':
+        case 'Q':
+        case 'a':
+        case 'A':
           e.preventDefault();
           player.seekBy(-5);
           break;
         case 'ArrowRight':
+        case 'w':
+        case 'W':
+        case 'z':
+        case 'Z':
           e.preventDefault();
           player.seekBy(5);
           break;

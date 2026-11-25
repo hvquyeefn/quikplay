@@ -38,12 +38,12 @@ browser's codec support — unsupported files will simply fail to play).
 
 ## Keyboard shortcuts
 
-| Key       | Action        |
-| --------- | ------------- |
-| `Space`   | Play / Pause  |
-| `←`       | Seek -5s      |
-| `→`       | Seek +5s      |
-| `↑`       | Volume +      |
+| Key             | Action        |
+| --------------- | ------------- |
+| `Space`         | Play / Pause  |
+| `←` / `Q` / `A` | Seek -5s      |
+| `→` / `W` / `Z` | Seek +5s      |
+| `↑`             | Volume +      |
 | `↓`       | Volume -      |
 | `M`       | Mute          |
 | `F`       | Fullscreen    |
