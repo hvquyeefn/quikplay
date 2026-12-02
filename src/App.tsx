@@ -119,7 +119,7 @@ export default function App() {
         case 'a':
         case 'A':
           e.preventDefault();
-          player.seekBy(-5);
+          player.seekBy(-10);
           break;
         case 'ArrowRight':
         case 'w':
@@ -127,7 +127,7 @@ export default function App() {
         case 'z':
         case 'Z':
           e.preventDefault();
-          player.seekBy(5);
+          player.seekBy(10);
           break;
         case 'ArrowUp':
           e.preventDefault();

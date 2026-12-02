@@ -41,8 +41,8 @@ browser's codec support — unsupported files will simply fail to play).
 | Key             | Action        |
 | --------------- | ------------- |
 | `Space`         | Play / Pause  |
-| `←` / `Q` / `A` | Seek -5s      |
-| `→` / `W` / `Z` | Seek +5s      |
+| `←` / `Q` / `A` | Seek -10s      |
+| `→` / `W` / `Z` | Seek +10s      |
 | `↑`             | Volume +      |
 | `↓`       | Volume -      |
 | `M`       | Mute          |
