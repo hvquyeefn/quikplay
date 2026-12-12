@@ -1,6 +1,11 @@
+export const THUMBNAIL_VERSION = 2;
+
+const LONG_VIDEO_THUMBNAIL_SECONDS = 30;
+const SHORT_VIDEO_THUMBNAIL_RATIO = 0.05;
+
 /**
- * Generates a thumbnail for a video file by seeking to ~5% (or 2s,
- * whichever is smaller) and capturing the frame onto a canvas.
+ * Generates a thumbnail for a video file by seeking to 30s for videos longer
+ * than 30s (or 5% of duration for videos <= 30s) and capturing the frame onto a canvas.
  */
 export async function generateThumbnail(file: File): Promise<Blob | null> {
   return new Promise((resolve) => {
@@ -29,8 +34,14 @@ export async function generateThumbnail(file: File): Promise<Blob | null> {
     const timeout = setTimeout(() => finish(null), 8000);
 
     video.addEventListener('loadedmetadata', () => {
-      const seekTo = Math.min(video.duration * 0.05, 2);
-      video.currentTime = Number.isFinite(seekTo) && seekTo > 0 ? seekTo : 0;
+      const { duration } = video;
+      const seekTo =
+        Number.isFinite(duration) && duration > 0
+          ? duration > LONG_VIDEO_THUMBNAIL_SECONDS
+            ? LONG_VIDEO_THUMBNAIL_SECONDS
+            : duration * SHORT_VIDEO_THUMBNAIL_RATIO
+          : 0;
+      video.currentTime = seekTo;
     });
 
     video.addEventListener('seeked', () => {

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { scanDirectory } from '../services/fileSystem';
-import { generateThumbnail } from '../services/thumbnail';
+import { generateThumbnail, THUMBNAIL_VERSION } from '../services/thumbnail';
 import { progressStore, thumbnailStore, videoStore } from '../services/indexedDb';
 import type { LibraryVideo, SortOption, VideoMetadata, VideoProgress } from '../types/video';
 
@@ -95,7 +95,7 @@ export function useVideoLibrary({ directoryHandle, includeSubfolders }: UseVideo
         const cached = await thumbnailStore.get(video.id);
         if (cancelled) return;
 
-        if (cached) {
+        if (cached && cached.version === THUMBNAIL_VERSION) {
           const url = URL.createObjectURL(cached.blob);
           setThumbnailUrls((prev) => ({ ...prev, [video.id]: url }));
           continue;
@@ -106,8 +106,16 @@ export function useVideoLibrary({ directoryHandle, includeSubfolders }: UseVideo
           const blob = await generateThumbnail(file);
           if (cancelled) return;
           if (blob) {
-            await thumbnailStore.put({ videoId: video.id, blob, createdAt: Date.now() });
+            await thumbnailStore.put({
+              videoId: video.id,
+              blob,
+              createdAt: Date.now(),
+              version: THUMBNAIL_VERSION,
+            });
             const url = URL.createObjectURL(blob);
+            setThumbnailUrls((prev) => ({ ...prev, [video.id]: url }));
+          } else if (cached) {
+            const url = URL.createObjectURL(cached.blob);
             setThumbnailUrls((prev) => ({ ...prev, [video.id]: url }));
           }
         } catch {

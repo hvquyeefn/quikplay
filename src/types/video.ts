@@ -39,6 +39,7 @@ export interface ThumbnailRecord {
   videoId: string;
   blob: Blob;
   createdAt: number;
+  version?: number;
 }
 
 /** Simple key/value settings store. */
