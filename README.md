@@ -50,7 +50,7 @@ Supported extensions: `.mp4`, `.webm`, `.mkv`, `.mov`, `.m4v`, `.avi` (actual pl
 - **Seek step**: Configure the global seek step (`5s–45s` in `2.5s` increments; presets `5s`, `10s`, `15s`, `20s`, `30s`; default `10s`) from **Seek** in the header.
 - **Playback speed**: Set a global speed (`0.25x–4.00x` in `0.05x` steps; presets `1x`, `1.25x`, `1.5x`, `2x`, `3x`) from **Speed** in the header, or override speed per video inside the player's options (`⚙`) menu.
 - **Pinned mini-player (PiP)**: Dock the player to the bottom-left corner manually via the PiP button, or let it activate automatically when playing and scrolling past `25%` of the video height. Drag the top, right, or corner handles to resize while preserving aspect ratio.
-- **Fullscreen**: Toggle fullscreen with `F` or the fullscreen button; controls auto-hide when idle.
+- **Fullscreen**: Toggle fullscreen with `F` (or your custom fullscreen shortcut) or the fullscreen button; controls auto-hide when idle.
 
 ### 4. Progress Autosave & Continue Watching
 - Playback progress autosaves every 3 seconds and on pause, seek, end, or switching videos.
@@ -60,22 +60,32 @@ Supported extensions: `.mp4`, `.webm`, `.mkv`, `.mov`, `.m4v`, `.avi` (actual pl
 
 ## Keyboard Shortcuts
 
-| Key             | Action                                           |
-| --------------- | ------------------------------------------------ |
-| `Space`         | Play / Pause (or Resume on the resume prompt)    |
-| `←` / `Q` / `A` | Seek backward by the configured seek step (`10s` default) |
-| `→` / `W` / `Z` | Seek forward by the configured seek step (`10s` default)  |
-| `F`             | Toggle Fullscreen                                |
-| `Esc`           | Close open popups, menus, or confirmation modal  |
+All shortcuts can be customized, toggled on/off, or reset to defaults from the **Shortcuts** button in the header (`#/shortcuts`). Conflict detection warns when assigning a key already bound to another action, and reserved browser keys (`Esc`, `Tab`) cannot be bound.
 
-Shortcuts are disabled while typing in input fields (such as the search bar).
+### Default Shortcuts
+
+| Default Key(s)    | Action                   | Description                                                      |
+| ----------------- | ------------------------ | ---------------------------------------------------------------- |
+| `Space`           | Play / Pause             | Toggle playback or resume on the resume prompt                   |
+| `←` / `Q` / `A`   | Seek backward            | Jump backward by the configured seek step (`10s` default)        |
+| `→` / `W` / `Z`   | Seek forward             | Jump forward by the configured seek step (`10s` default)         |
+| `0`               | Restart video            | Jump back to `0:00` of the current video                         |
+| `F`               | Toggle fullscreen        | Enter or exit fullscreen mode for the active player              |
+| `P`               | Toggle mini-player (PiP) | Pin or unpin the floating mini-player                            |
+| `[`               | Decrease speed           | Slow down global playback speed by `0.25x`                      |
+| `]`               | Increase speed           | Speed up global playback speed by `0.25x`                        |
+| `\`               | Reset speed to `1.00x`   | Restore normal `1.00x` playback speed                            |
+| `/`               | Focus search bar         | Jump cursor to the library search input                          |
+| `Esc`             | Close / Cancel           | Close open popups, menus, confirmation modals, or key recording  |
+
+Player shortcut hints on control tooltips update automatically to match your active bindings. Shortcuts are disabled while typing in input fields, editing shortcuts, or confirming a deletion.
 
 ## Where Your Data Lives
 
 Everything is stored locally in your browser:
 
 - **IndexedDB (`local-video-player`)** — video metadata, watch progress, cached thumbnails, and the saved root folder handle.
-- **localStorage** — UI preferences (player size preset/width, global seek step, and global playback speed).
+- **localStorage** — UI preferences (player size preset/width, global seek step, global playback speed, and custom keyboard shortcut bindings).
 
 No video content ever leaves your machine.
 
@@ -87,17 +97,18 @@ src/
 │   ├── DeleteVideoModal/   Disk deletion confirmation modal
 │   ├── FolderBrowser/      Breadcrumb navigation and subfolder cards
 │   ├── FolderPicker/       Initial folder picker, permission prompt, and scan/empty states
-│   ├── Header/             Top bar with folder button, search, Seek/Speed popups, Continue bar
+│   ├── Header/             Top bar with folder button, search, Seek/Speed popups, Shortcuts button, Continue bar
 │   ├── Logo/               App icon
 │   ├── SearchBar/          Library search input
+│   ├── ShortcutsPage/      Customizable keyboard shortcuts manager (#/shortcuts)
 │   ├── SpeedPopup/         Shared stepped slider popups for playback speed & seek step
 │   ├── VideoCard/          Thumbnail card, hover segment/scrub preview, and action menu
 │   ├── VideoGrid/          Responsive video grid
 │   └── VideoPlayer/        Main player, PiP mini-player, resume overlay, and timeline preview controls
 ├── hooks/                  useFolder, useVideoLibrary, useVideoPlayer, useVideoPreview, useVideoProgress
 ├── services/               fileSystem.ts, indexedDb.ts, thumbnail.ts, videoIdentifier.ts
-├── types/                  Shared TypeScript types & supported extensions
-├── utils/                  Time formatting helpers
+├── types/                  Shared TypeScript types (video.ts, shortcuts.ts) & supported extensions
+├── utils/                  Time formatting (format.ts) and shortcut helpers (shortcuts.ts)
 ├── App.tsx
 ├── index.css
 └── main.tsx
