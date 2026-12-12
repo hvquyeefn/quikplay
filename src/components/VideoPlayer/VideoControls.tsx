@@ -3,6 +3,12 @@ import type { PlayerSizePreset } from '../../types/video';
 import { formatTime } from '../../utils/format';
 import { SpeedControlPanel } from '../SpeedPopup/SpeedPopup';
 
+interface ShortcutHints {
+  togglePlay?: string | null;
+  togglePip?: string | null;
+  toggleFullscreen?: string | null;
+}
+
 interface VideoControlsProps {
   previewUrl: string | null;
   isPlaying: boolean;
@@ -14,6 +20,7 @@ interface VideoControlsProps {
   isPipActive: boolean;
   sizePreset: PlayerSizePreset;
   isFullscreenOverlay?: boolean;
+  shortcutHints?: ShortcutHints;
   onPopupOpenChange?: (open: boolean) => void;
   onTogglePlay: () => void;
   onSeek: (time: number) => void;
@@ -46,6 +53,7 @@ export function VideoControls({
   isPipActive,
   sizePreset,
   isFullscreenOverlay = false,
+  shortcutHints,
   onPopupOpenChange,
   onTogglePlay,
   onSeek,
@@ -302,6 +310,13 @@ export function VideoControls({
           type="button"
           onClick={onTogglePlay}
           aria-label={isPlaying ? 'Pause' : 'Play'}
+          title={
+            shortcutHints?.togglePlay
+              ? `${isPlaying ? 'Pause' : 'Play'} (${shortcutHints.togglePlay})`
+              : isPlaying
+                ? 'Pause'
+                : 'Play'
+          }
           className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-neutral-100 text-xs text-neutral-900 transition hover:bg-neutral-200"
         >
           {isPlaying ? '❚❚' : '▶'}
@@ -405,7 +420,11 @@ export function VideoControls({
             type="button"
             onClick={onTogglePip}
             aria-label="Picture in picture"
-            title="Picture in picture"
+            title={
+              shortcutHints?.togglePip
+                ? `Picture in picture (${shortcutHints.togglePip})`
+                : 'Picture in picture'
+            }
             className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition hover:bg-base-800 ${
               isPipActive ? 'text-neutral-100' : 'text-neutral-300 hover:text-white'
             }`}
@@ -421,7 +440,13 @@ export function VideoControls({
           type="button"
           onClick={onToggleFullscreen}
           aria-label={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
-          title={isFullscreen ? 'Exit fullscreen (F)' : 'Fullscreen (F)'}
+          title={
+            shortcutHints?.toggleFullscreen
+              ? `${isFullscreen ? 'Exit fullscreen' : 'Fullscreen'} (${shortcutHints.toggleFullscreen})`
+              : isFullscreen
+                ? 'Exit fullscreen'
+                : 'Fullscreen'
+          }
           className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition hover:bg-base-800 ${
             isFullscreen ? 'text-neutral-100' : 'text-neutral-300 hover:text-white'
           }`}

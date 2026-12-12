@@ -23,6 +23,11 @@ interface VideoPlayerProps {
   savedProgress: VideoProgress | null;
   loadedProgressVideoId: string | null;
   sizeSetting: PlayerSizeSetting;
+  shortcutHints?: {
+    togglePlay?: string | null;
+    togglePip?: string | null;
+    toggleFullscreen?: string | null;
+  };
   onSizeChange: (setting: PlayerSizeSetting) => void;
   onDurationKnown: (videoId: string, duration: number) => void;
 }
@@ -33,6 +38,7 @@ export function VideoPlayer({
   savedProgress,
   loadedProgressVideoId,
   sizeSetting,
+  shortcutHints,
   onSizeChange,
   onDurationKnown,
 }: VideoPlayerProps) {
@@ -258,6 +264,7 @@ export function VideoPlayer({
     const headerHeight = header ? Math.max(0, header.getBoundingClientRect().height) : 0;
     const headerBottom = header ? Math.max(0, header.getBoundingClientRect().bottom) : 0;
     const rect = el.getBoundingClientRect();
+    if (rect.height <= 0) return null;
     const coveredPx = headerBottom - rect.top;
     const thresholdPx = rect.height * 0.25;
     return { coveredPx, thresholdPx, headerHeight, headerBottom, rect };
@@ -660,6 +667,7 @@ export function VideoPlayer({
                   isPipActive={isPipActive}
                   sizePreset={sizeSetting.preset}
                   isFullscreenOverlay={isFullscreen}
+                  shortcutHints={shortcutHints}
                   onPopupOpenChange={setIsControlsPopupOpen}
                   onTogglePlay={togglePlay}
                   onSeek={handleSeek}

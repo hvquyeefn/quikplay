@@ -5,6 +5,8 @@ import { SeekPopup, SpeedPopup } from '../SpeedPopup/SpeedPopup';
 import type { LibraryVideo } from '../../types/video';
 import { formatTime } from '../../utils/format';
 
+export type AppPage = 'library' | 'shortcuts';
+
 interface HeaderProps {
   folderName: string | null;
   onChooseFolder: () => void;
@@ -16,6 +18,8 @@ interface HeaderProps {
   onPlaybackRateChange: (rate: number) => void;
   continueWatching: LibraryVideo | undefined;
   onContinueWatching: (video: LibraryVideo) => void;
+  currentPage: AppPage;
+  onNavigatePage: (page: AppPage) => void;
 }
 
 export const Header = forwardRef<HTMLInputElement, HeaderProps>(function Header(
@@ -30,6 +34,8 @@ export const Header = forwardRef<HTMLInputElement, HeaderProps>(function Header(
     onPlaybackRateChange,
     continueWatching,
     onContinueWatching,
+    currentPage,
+    onNavigatePage,
   },
   searchRef,
 ) {
@@ -69,10 +75,17 @@ export const Header = forwardRef<HTMLInputElement, HeaderProps>(function Header(
       <div className="mx-auto flex max-w-7xl flex-col gap-2 px-4 py-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
-            <Logo className="h-6 w-6 shrink-0 text-neutral-100" />
-            <h1 className="shrink-0 text-sm font-semibold tracking-tight text-neutral-100">
-              QuikPlay
-            </h1>
+            <button
+              type="button"
+              onClick={() => onNavigatePage('library')}
+              className="flex shrink-0 items-center gap-2 rounded-md px-1 py-0.5 transition hover:opacity-85"
+              title="Go to video library"
+            >
+              <Logo className="h-6 w-6 shrink-0 text-neutral-100" />
+              <h1 className="shrink-0 text-sm font-semibold tracking-tight text-neutral-100">
+                QuikPlay
+              </h1>
+            </button>
             <button
               type="button"
               onClick={onChooseFolder}
@@ -150,6 +163,38 @@ export const Header = forwardRef<HTMLInputElement, HeaderProps>(function Header(
                 />
               )}
             </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setSeekMenuOpen(false);
+                setSpeedMenuOpen(false);
+                onNavigatePage(currentPage === 'shortcuts' ? 'library' : 'shortcuts');
+              }}
+              aria-current={currentPage === 'shortcuts' ? 'page' : undefined}
+              title="Manage keyboard shortcuts"
+              className={`flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs transition ${
+                currentPage === 'shortcuts'
+                  ? 'border-neutral-100 bg-white/15 text-white'
+                  : 'border-base-700 bg-base-800 text-neutral-300 hover:border-base-600 hover:text-white'
+              }`}
+            >
+              <svg
+                className="h-3.5 w-3.5 text-neutral-400"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.35"
+                aria-hidden="true"
+              >
+                <rect x="1.5" y="3.5" width="13" height="9" rx="1.5" />
+                <path
+                  d="M4 6.5h1M7.5 6.5h1M11 6.5h1M5.5 9.5h5"
+                  strokeLinecap="round"
+                />
+              </svg>
+              <span>Shortcuts</span>
+            </button>
           </div>
         </div>
 

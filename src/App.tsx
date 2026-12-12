@@ -1,22 +1,41 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { Header } from './components/Header/Header';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Header, type AppPage } from './components/Header/Header';
 import { normalizePlaybackRate, normalizeSeekSeconds } from './components/SpeedPopup/SpeedPopup';
 import { EmptyLibraryState, FolderPicker, ScanningState } from './components/FolderPicker/FolderPicker';
 import { FolderBreadcrumbs, FolderGrid } from './components/FolderBrowser/FolderBrowser';
 import { DeleteVideoModal } from './components/DeleteVideoModal/DeleteVideoModal';
+import { ShortcutsPage } from './components/ShortcutsPage/ShortcutsPage';
 import { VideoGrid } from './components/VideoGrid/VideoGrid';
 import { VideoPlayer } from './components/VideoPlayer/VideoPlayer';
 import { useFolder } from './hooks/useFolder';
 import { useVideoLibrary } from './hooks/useVideoLibrary';
 import { useVideoPlayer } from './hooks/useVideoPlayer';
 import { useVideoProgress } from './hooks/useVideoProgress';
+import type { ShortcutActionId, ShortcutMap } from './types/shortcuts';
 import type { LibraryVideo, PlayerSizeSetting } from './types/video';
+import {
+  createDefaultShortcuts,
+  eventToShortcutCombo,
+  findMatchingShortcutAction,
+  getPrimaryShortcutLabel,
+  getShortcutDefinition,
+  loadShortcuts,
+  saveShortcuts,
+} from './utils/shortcuts';
 
 const PLAYER_SIZE_KEY = 'lvp:player-size';
 const SEEK_SECONDS_KEY = 'lvp:seek-seconds';
 const PLAYBACK_RATE_KEY = 'lvp:playback-rate';
 const DEFAULT_SEEK_SECONDS = 10;
 const DEFAULT_PLAYBACK_RATE = 1;
+const SPEED_SHORTCUT_STEP = 0.25;
+
+function getInitialPage(): AppPage {
+  if (typeof window !== 'undefined' && window.location.hash === '#/shortcuts') {
+    return 'shortcuts';
+  }
+  return 'library';
+}
 
 function loadPlayerSize(): PlayerSizeSetting {
   try {
@@ -68,6 +87,8 @@ export default function App() {
   const [pendingDeleteVideo, setPendingDeleteVideo] = useState<LibraryVideo | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [currentPage, setCurrentPage] = useState<AppPage>(getInitialPage);
+  const [shortcuts, setShortcuts] = useState<ShortcutMap>(loadShortcuts);
 
   const effectivePlaybackRate = videoPlaybackRateOverride ?? globalPlaybackRate;
 
@@ -132,6 +153,113 @@ export default function App() {
     }
   }, [globalPlaybackRate]);
 
+  useEffect(() => {
+    saveShortcuts(shortcuts);
+  }, [shortcuts]);
+
+  useEffect(() => {
+    const onHashChange = () => {
+      setCurrentPage(window.location.hash === '#/shortcuts' ? 'shortcuts' : 'library');
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
+  const navigateToPage = useCallback(
+    (page: AppPage) => {
+      if (page === 'shortcuts') {
+        player.pause();
+        void player.exitPip();
+        if (document.fullscreenElement) {
+          void document.exitFullscreen().catch(() => {});
+        }
+        if (window.location.hash !== '#/shortcuts') {
+          window.location.hash = '#/shortcuts';
+        }
+      } else if (window.location.hash === '#/shortcuts') {
+        window.location.hash = '';
+      }
+      setCurrentPage(page);
+    },
+    [player],
+  );
+
+  const handleChooseFolder = useCallback(() => {
+    if (currentPage !== 'library') {
+      navigateToPage('library');
+    }
+    void folder.chooseFolder();
+  }, [currentPage, folder, navigateToPage]);
+
+  const handleUpdateShortcutBinding = useCallback(
+    (actionId: ShortcutActionId, keys: string[], enabled: boolean) => {
+      setShortcuts((prev) => ({
+        ...prev,
+        [actionId]: {
+          id: actionId,
+          keys: Array.from(new Set(keys)),
+          enabled,
+        },
+      }));
+    },
+    [],
+  );
+
+  const handleReassignShortcutKey = useCallback(
+    (
+      targetActionId: ShortcutActionId,
+      combo: string,
+      fromActionId: ShortcutActionId,
+      replaceIndex?: number,
+    ) => {
+      setShortcuts((prev) => {
+        const sourceBinding = prev[fromActionId];
+        const targetBinding = prev[targetActionId];
+        const nextSourceKeys = sourceBinding.keys.filter((k) => k !== combo);
+        const nextTargetKeys = [...targetBinding.keys];
+        if (
+          replaceIndex !== undefined &&
+          replaceIndex >= 0 &&
+          replaceIndex < nextTargetKeys.length
+        ) {
+          nextTargetKeys[replaceIndex] = combo;
+        } else if (!nextTargetKeys.includes(combo)) {
+          nextTargetKeys.push(combo);
+        }
+
+        return {
+          ...prev,
+          [fromActionId]: {
+            ...sourceBinding,
+            keys: nextSourceKeys,
+          },
+          [targetActionId]: {
+            id: targetActionId,
+            keys: Array.from(new Set(nextTargetKeys)),
+            enabled: true,
+          },
+        };
+      });
+    },
+    [],
+  );
+
+  const handleResetOneShortcut = useCallback((actionId: ShortcutActionId) => {
+    const def = getShortcutDefinition(actionId);
+    setShortcuts((prev) => ({
+      ...prev,
+      [actionId]: {
+        id: actionId,
+        keys: [...def.defaultKeys],
+        enabled: true,
+      },
+    }));
+  }, []);
+
+  const handleResetAllShortcuts = useCallback(() => {
+    setShortcuts(createDefaultShortcuts());
+  }, []);
+
   // Reset per-video speed override whenever switching to another video, folder, or closing playback.
   useEffect(() => {
     setVideoPlaybackRateOverride(null);
@@ -143,9 +271,12 @@ export default function App() {
       if (activeVideo && player.videoRef.current && player.videoRef.current.duration) {
         progress.persist(player.videoRef.current.currentTime, player.videoRef.current.duration);
       }
+      if (currentPage !== 'library') {
+        navigateToPage('library');
+      }
       setActiveVideo(video);
     },
-    [activeVideo, player.videoRef, progress],
+    [activeVideo, currentPage, navigateToPage, player.videoRef, progress],
   );
 
   const handleDurationKnown = useCallback(
@@ -217,47 +348,88 @@ export default function App() {
     }
   }, [activeVideo, library, pendingDeleteVideo, player]);
 
-  // Global keyboard shortcuts - disabled while typing in the search box.
+  const shortcutHints = useMemo(
+    () => ({
+      togglePlay: getPrimaryShortcutLabel(shortcuts.togglePlay),
+      togglePip: getPrimaryShortcutLabel(shortcuts.togglePip),
+      toggleFullscreen: getPrimaryShortcutLabel(shortcuts.toggleFullscreen),
+    }),
+    [shortcuts],
+  );
+
+  // Global keyboard shortcuts - disabled while typing, editing shortcuts, or confirming deletion.
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
+      if (e.defaultPrevented) return;
+      if (currentPage === 'shortcuts' || pendingDeleteVideo) return;
+
       const target = e.target as HTMLElement | null;
       const isTyping =
         target &&
-        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable);
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
       if (isTyping) return;
-      if (!activeVideo) return;
 
-      switch (e.key) {
-        case ' ':
-          e.preventDefault();
+      const combo = eventToShortcutCombo(e);
+      if (!combo) return;
+
+      const actionId = findMatchingShortcutAction(shortcuts, combo, Boolean(activeVideo));
+      if (!actionId) return;
+
+      e.preventDefault();
+      switch (actionId) {
+        case 'togglePlay':
           player.togglePlay();
           break;
-        case 'ArrowLeft':
-        case 'q':
-        case 'Q':
-        case 'a':
-        case 'A':
-          e.preventDefault();
+        case 'seekBackward':
           player.seekBy(-seekSeconds);
           break;
-        case 'ArrowRight':
-        case 'w':
-        case 'W':
-        case 'z':
-        case 'Z':
-          e.preventDefault();
+        case 'seekForward':
           player.seekBy(seekSeconds);
           break;
-        case 'f':
-        case 'F':
+        case 'restartVideo':
+          player.seekTo(0);
+          break;
+        case 'toggleFullscreen':
           player.toggleFullscreen();
+          break;
+        case 'togglePip':
+          void player.togglePip();
+          break;
+        case 'speedDown':
+          handleGlobalPlaybackRateChange(
+            normalizePlaybackRate(effectivePlaybackRate - SPEED_SHORTCUT_STEP),
+          );
+          break;
+        case 'speedUp':
+          handleGlobalPlaybackRateChange(
+            normalizePlaybackRate(effectivePlaybackRate + SPEED_SHORTCUT_STEP),
+          );
+          break;
+        case 'resetSpeed':
+          handleGlobalPlaybackRateChange(DEFAULT_PLAYBACK_RATE);
+          break;
+        case 'focusSearch':
+          searchInputRef.current?.focus();
+          searchInputRef.current?.select();
           break;
       }
     }
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeVideo, player, seekSeconds]);
+  }, [
+    activeVideo,
+    currentPage,
+    effectivePlaybackRate,
+    handleGlobalPlaybackRateChange,
+    pendingDeleteVideo,
+    player,
+    seekSeconds,
+    shortcuts,
+  ]);
 
   const showFolderPicker =
     folder.status === 'none' || folder.status === 'needs-permission' || !folder.supported;
@@ -267,45 +439,68 @@ export default function App() {
       <Header
         ref={searchInputRef}
         folderName={folder.folderName}
-        onChooseFolder={folder.chooseFolder}
+        onChooseFolder={handleChooseFolder}
         search={library.search}
-        onSearchChange={library.setSearch}
+        onSearchChange={(value) => {
+          if (currentPage !== 'library') {
+            navigateToPage('library');
+          }
+          library.setSearch(value);
+        }}
         seekSeconds={seekSeconds}
         onSeekSecondsChange={setSeekSeconds}
         playbackRate={globalPlaybackRate}
         onPlaybackRateChange={handleGlobalPlaybackRateChange}
         continueWatching={activeVideo ? undefined : library.continueWatching}
         onContinueWatching={handleSelectVideo}
+        currentPage={currentPage}
+        onNavigatePage={navigateToPage}
       />
 
       <main
         className="mx-auto max-w-7xl px-4 pt-6"
         style={{
           paddingBottom: `${
-            player.isPipActive && player.pipHeight > 0 ? Math.max(320, player.pipHeight + 48) : 320
+            currentPage === 'library' && player.isPipActive && player.pipHeight > 0
+              ? Math.max(320, player.pipHeight + 48)
+              : 320
           }px`,
         }}
       >
-        {showFolderPicker ? (
-          <FolderPicker
-            supported={folder.supported}
-            status={folder.status === 'needs-permission' ? 'needs-permission' : 'none'}
-            onChoose={folder.chooseFolder}
-            onReAuthorize={folder.reAuthorize}
+        {currentPage === 'shortcuts' && (
+          <ShortcutsPage
+            shortcuts={shortcuts}
+            seekSeconds={seekSeconds}
+            onUpdateBinding={handleUpdateShortcutBinding}
+            onReassignKey={handleReassignShortcutKey}
+            onResetOne={handleResetOneShortcut}
+            onResetAll={handleResetAllShortcuts}
+            onBack={() => navigateToPage('library')}
           />
-        ) : (
-          <>
-            <section className="mb-8">
-              <VideoPlayer
-                video={activeVideo}
-                player={player}
-                savedProgress={progress.savedProgress}
-                loadedProgressVideoId={progress.loadedProgressVideoId}
-                sizeSetting={sizeSetting}
-                onSizeChange={setSizeSetting}
-                onDurationKnown={handleDurationKnown}
-              />
-            </section>
+        )}
+
+        <div className={currentPage === 'shortcuts' ? 'hidden' : ''}>
+          {showFolderPicker ? (
+            <FolderPicker
+              supported={folder.supported}
+              status={folder.status === 'needs-permission' ? 'needs-permission' : 'none'}
+              onChoose={folder.chooseFolder}
+              onReAuthorize={folder.reAuthorize}
+            />
+          ) : (
+            <>
+              <section className="mb-8">
+                <VideoPlayer
+                  video={activeVideo}
+                  player={player}
+                  savedProgress={progress.savedProgress}
+                  loadedProgressVideoId={progress.loadedProgressVideoId}
+                  sizeSetting={sizeSetting}
+                  shortcutHints={shortcutHints}
+                  onSizeChange={setSizeSetting}
+                  onDurationKnown={handleDurationKnown}
+                />
+              </section>
 
             <section>
               {library.isScanning ? (
@@ -368,6 +563,7 @@ export default function App() {
             </section>
           </>
         )}
+        </div>
       </main>
 
       <DeleteVideoModal
