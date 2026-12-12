@@ -1,4 +1,4 @@
-import { SUPPORTED_EXTENSIONS, type DiscoveredVideo } from '../types/video';
+import { SUPPORTED_EXTENSIONS, type DiscoveredFolder, type DiscoveredVideo } from '../types/video';
 import { computeVideoId } from './videoIdentifier';
 
 export const FOLDER_HANDLE_KEY = 'root-folder';
@@ -34,57 +34,116 @@ export async function requestPermission(handle: FileSystemDirectoryHandle): Prom
   return anyHandle.requestPermission({ mode: 'read' });
 }
 
+export async function ensureWritePermission(handle: FileSystemDirectoryHandle): Promise<boolean> {
+  const anyHandle = handle as any;
+  if (!anyHandle.queryPermission || !anyHandle.requestPermission) return true;
+  const current: PermissionState = await anyHandle.queryPermission({ mode: 'readwrite' });
+  if (current === 'granted') return true;
+  const requested: PermissionState = await anyHandle.requestPermission({ mode: 'readwrite' });
+  return requested === 'granted';
+}
+
+/**
+ * Deletes the file at `relativePath` inside `root` using the File System Access API.
+ */
+export async function deleteFileAtPath(
+  root: FileSystemDirectoryHandle,
+  relativePath: string,
+): Promise<void> {
+  const parts = relativePath.split('/').filter(Boolean);
+  if (parts.length === 0) {
+    throw new Error('Invalid file path');
+  }
+
+  let dir = root;
+  for (let i = 0; i < parts.length - 1; i += 1) {
+    dir = await dir.getDirectoryHandle(parts[i]);
+  }
+  const fileName = parts[parts.length - 1];
+  await dir.removeEntry(fileName);
+}
+
 function hasSupportedExtension(name: string): boolean {
   const lower = name.toLowerCase();
   return SUPPORTED_EXTENSIONS.some((ext) => lower.endsWith(ext));
 }
 
 export interface ScanOptions {
-  includeSubfolders: boolean;
   onProgress?: (count: number) => void;
 }
 
+export interface ScanResult {
+  videos: DiscoveredVideo[];
+  folders: DiscoveredFolder[];
+}
+
+/** Returns the parent directory relativePath for a given relativePath ("" for root items). */
+export function getParentPath(relativePath: string): string {
+  const idx = relativePath.lastIndexOf('/');
+  return idx === -1 ? '' : relativePath.slice(0, idx);
+}
+
 /**
- * Recursively (if requested) walks a directory handle collecting video files.
+ * Recursively walks a directory handle collecting video files and subfolders.
  * Builds a stable id for each file so progress survives across sessions.
  */
 export async function scanDirectory(
   root: FileSystemDirectoryHandle,
-  options: ScanOptions,
-): Promise<DiscoveredVideo[]> {
-  const results: DiscoveredVideo[] = [];
+  options: ScanOptions = {},
+): Promise<ScanResult> {
+  const videos: DiscoveredVideo[] = [];
+  const folders: DiscoveredFolder[] = [];
   let count = 0;
 
   async function walk(dir: FileSystemDirectoryHandle, path: string) {
-    for await (const [name, handle] of (dir as any).entries()) {
+    let entries: AsyncIterable<[string, FileSystemHandle]>;
+    try {
+      entries = (dir as any).entries();
+    } catch {
+      return;
+    }
+
+    for await (const [name, handle] of entries) {
       if (handle.kind === 'file') {
         if (!hasSupportedExtension(name)) continue;
-        const fileHandle = handle as FileSystemFileHandle;
-        const file = await fileHandle.getFile();
-        const relativePath = path ? `${path}/${name}` : name;
-        const id = await computeVideoId({
-          relativePath,
-          name: file.name,
-          size: file.size,
-          lastModified: file.lastModified,
-        });
-        results.push({
-          id,
-          name: file.name,
-          relativePath,
-          size: file.size,
-          lastModified: file.lastModified,
-          handle: fileHandle,
-        });
-        count += 1;
-        options.onProgress?.(count);
-      } else if (handle.kind === 'directory' && options.includeSubfolders) {
+        try {
+          const fileHandle = handle as FileSystemFileHandle;
+          const file = await fileHandle.getFile();
+          const relativePath = path ? `${path}/${name}` : name;
+          const id = await computeVideoId({
+            name: file.name,
+            size: file.size,
+            lastModified: file.lastModified,
+          });
+          videos.push({
+            id,
+            name: file.name,
+            relativePath,
+            size: file.size,
+            lastModified: file.lastModified,
+            handle: fileHandle,
+          });
+          count += 1;
+          options.onProgress?.(count);
+        } catch {
+          // Skip files that cannot be read.
+        }
+      } else if (handle.kind === 'directory') {
         const nextPath = path ? `${path}/${name}` : name;
-        await walk(handle as FileSystemDirectoryHandle, nextPath);
+        folders.push({
+          name,
+          relativePath: nextPath,
+          parentPath: path,
+        });
+        try {
+          await walk(handle as FileSystemDirectoryHandle, nextPath);
+        } catch {
+          // Skip subfolders that cannot be traversed.
+        }
       }
     }
   }
 
   await walk(root, '');
-  return results;
+  return { videos, folders };
 }

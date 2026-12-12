@@ -1,4 +1,4 @@
-import { type MouseEvent } from 'react';
+import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { useVideoPreview } from '../../hooks/useVideoPreview';
 import type { LibraryVideo } from '../../types/video';
 import { formatTime } from '../../utils/format';
@@ -7,9 +7,22 @@ interface VideoCardProps {
   video: LibraryVideo;
   isActive: boolean;
   onSelect: (video: LibraryVideo) => void;
+  onResetProgress: (videoId: string) => void;
+  onToggleWatchedFull: (video: LibraryVideo) => void;
+  onRequestDelete: (video: LibraryVideo) => void;
 }
 
-export function VideoCard({ video, isActive, onSelect }: VideoCardProps) {
+export function VideoCard({
+  video,
+  isActive,
+  onSelect,
+  onResetProgress,
+  onToggleWatchedFull,
+  onRequestDelete,
+}: VideoCardProps) {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuContainerRef = useRef<HTMLDivElement>(null);
+
   const preview = useVideoPreview({
     videoId: video.id,
     handle: video.handle,
@@ -17,6 +30,7 @@ export function VideoCard({ video, isActive, onSelect }: VideoCardProps) {
   });
 
   const progressPct = video.progress?.progress ?? 0;
+  const watchedFull = Boolean(video.progress?.watchedFull || video.progress?.completed);
   const status = video.progress?.completed
     ? 'Completed'
     : progressPct > 0
@@ -32,8 +46,37 @@ export function VideoCard({ video, isActive, onSelect }: VideoCardProps) {
       : 0;
 
   const handleClick = () => {
+    setMenuOpen(false);
     preview.stopPreview();
     onSelect(video);
+  };
+
+  useEffect(() => {
+    if (!menuOpen) return;
+
+    const handlePointerDown = (e: PointerEvent) => {
+      if (menuContainerRef.current && !menuContainerRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMenuOpen(false);
+      }
+    };
+
+    document.addEventListener('pointerdown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [menuOpen]);
+
+  const handleToggleMenu = () => {
+    preview.stopPreview();
+    setMenuOpen((prev) => !prev);
   };
 
   const handleScrubMove = (e: MouseEvent<HTMLDivElement>) => {
@@ -41,16 +84,19 @@ export function VideoCard({ video, isActive, onSelect }: VideoCardProps) {
   };
 
   return (
-    <button
-      type="button"
-      onClick={handleClick}
-      onMouseEnter={preview.handlers.onMouseEnter}
-      onMouseLeave={preview.handlers.onMouseLeave}
-      className={`group flex flex-col gap-2 rounded-card p-1.5 text-left transition ${
-        isActive ? 'bg-accent-muted ring-1 ring-accent' : 'hover:bg-base-800'
+    <div
+      className={`group relative flex flex-col gap-2 rounded-card p-1.5 text-left transition ${
+        isActive ? 'bg-white/15 ring-1 ring-neutral-100' : 'hover:bg-base-800'
       }`}
     >
-      <div className="thumb-hover relative aspect-video w-full overflow-hidden rounded-card bg-base-800">
+      <button
+        type="button"
+        onClick={handleClick}
+        onMouseEnter={preview.handlers.onMouseEnter}
+        onMouseLeave={preview.handlers.onMouseLeave}
+        aria-label={`Play ${video.name}`}
+        className="thumb-hover relative aspect-video w-full overflow-hidden rounded-card bg-base-800 text-left"
+      >
         {video.thumbnailUrl ? (
           <img
             src={video.thumbnailUrl}
@@ -101,25 +147,46 @@ export function VideoCard({ video, isActive, onSelect }: VideoCardProps) {
         )}
 
         {isActive && (
-          <span className="pointer-events-none absolute left-1.5 top-1.5 rounded bg-accent px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-white">
+          <span className="pointer-events-none absolute left-1.5 top-1.5 rounded bg-neutral-100 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-neutral-900">
             Playing
           </span>
         )}
 
         {preview.isLoading && !preview.isReady && (
           <span className="pointer-events-none absolute right-1.5 top-1.5 flex items-center gap-1 rounded bg-black/70 px-1.5 py-0.5 text-[10px] font-medium text-neutral-200 backdrop-blur-sm">
-            <span className="h-2.5 w-2.5 animate-spin rounded-full border border-neutral-400 border-t-accent" />
+            <span className="h-2.5 w-2.5 animate-spin rounded-full border border-neutral-400 border-t-neutral-100" />
           </span>
         )}
 
         {preview.isReady && (
           <span className="pointer-events-none absolute right-1.5 top-1.5 flex items-center gap-1.5 rounded bg-black/70 px-1.5 py-0.5 text-[10px] font-medium text-neutral-100 backdrop-blur-sm">
             <span className="flex h-2.5 items-end gap-[2px]" aria-hidden="true">
-              <span className="preview-eq-bar w-[2px] rounded-full bg-accent" />
-              <span className="preview-eq-bar w-[2px] rounded-full bg-accent" />
-              <span className="preview-eq-bar w-[2px] rounded-full bg-accent" />
+              <span className="preview-eq-bar w-[2px] rounded-full bg-neutral-100" />
+              <span className="preview-eq-bar w-[2px] rounded-full bg-neutral-100" />
+              <span className="preview-eq-bar w-[2px] rounded-full bg-neutral-100" />
             </span>
             <span>{preview.isScrubbing ? 'Scrubbing' : 'Preview'}</span>
+          </span>
+        )}
+
+        {watchedFull && (
+          <span
+            className={`pointer-events-none absolute left-1.5 flex h-5 items-center gap-1 rounded bg-black/75 px-1.5 text-[10px] font-medium text-emerald-400 ${
+              preview.isReady ? 'bottom-2.5' : 'bottom-2'
+            }`}
+            title="Watched in full"
+            aria-label="Watched in full"
+          >
+            <svg
+              className="h-3 w-3"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.3"
+              aria-hidden="true"
+            >
+              <path d="M3.5 8.5L6.5 11.5L12.5 4.5" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
           </span>
         )}
 
@@ -132,11 +199,9 @@ export function VideoCard({ video, isActive, onSelect }: VideoCardProps) {
             )}
           </span>
         ) : (
-          effectiveDuration != null && (
-            <span className="pointer-events-none absolute bottom-1.5 right-1.5 rounded bg-black/70 px-1.5 py-0.5 text-[11px] font-medium text-neutral-100">
-              {formatTime(effectiveDuration)}
-            </span>
-          )
+          <span className="pointer-events-none absolute bottom-2 right-1.5 rounded bg-black/75 px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-neutral-100">
+            {effectiveDuration != null ? formatTime(effectiveDuration) : '--:--'}
+          </span>
         )}
 
         {/* Interactive preview scrub timeline (bottom edge) when previewing, else saved watch progress */}
@@ -167,14 +232,14 @@ export function VideoCard({ video, isActive, onSelect }: VideoCardProps) {
                 ))}
 
               <div
-                className={`h-full bg-accent ${preview.isScrubbing ? '' : 'transition-[width] duration-75'}`}
+                className={`h-full bg-neutral-100 ${preview.isScrubbing ? '' : 'transition-[width] duration-75'}`}
                 style={{ width: `${previewProgressPct}%` }}
               />
 
               {preview.isScrubbing && preview.scrubRatio !== null && (
                 <span
                   style={{ left: `${preview.scrubRatio * 100}%` }}
-                  className="pointer-events-none absolute top-1/2 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow ring-2 ring-accent"
+                  className="pointer-events-none absolute top-1/2 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow ring-2 ring-neutral-950/60"
                 />
               )}
             </div>
@@ -182,19 +247,112 @@ export function VideoCard({ video, isActive, onSelect }: VideoCardProps) {
         ) : (
           progressPct > 0 && (
             <div className="pointer-events-none absolute inset-x-0 bottom-0 h-1 bg-black/40">
-              <div className="h-full bg-accent" style={{ width: `${progressPct}%` }} />
+              <div className="h-full bg-neutral-100" style={{ width: `${progressPct}%` }} />
             </div>
           )
         )}
-      </div>
+      </button>
 
-      <div className="px-0.5">
-        <p className="truncate text-sm font-medium text-neutral-200">{video.name}</p>
-        <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-neutral-500">
-          <span>{status}</span>
-          {progressPct > 0 && <span>· {Math.round(progressPct)}%</span>}
+      <div className="flex items-start justify-between gap-1 px-0.5">
+        <button
+          type="button"
+          onClick={handleClick}
+          className="min-w-0 flex-1 text-left"
+          title={video.name}
+        >
+          <p className="truncate text-sm font-medium text-neutral-200">{video.name}</p>
+          <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-neutral-500">
+            <span>{status}</span>
+            {progressPct > 0 && <span>· {Math.round(progressPct)}%</span>}
+          </div>
+        </button>
+
+        <div ref={menuContainerRef} className="relative shrink-0">
+          <button
+            type="button"
+            onClick={handleToggleMenu}
+            aria-label={`Actions for ${video.name}`}
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            className={`flex h-7 w-7 items-center justify-center rounded-full text-neutral-400 transition hover:bg-base-700 hover:text-neutral-100 ${
+              menuOpen ? 'bg-base-700 text-neutral-100' : ''
+            }`}
+          >
+            <svg
+              className="h-4 w-4"
+              viewBox="0 0 16 16"
+              fill="currentColor"
+              aria-hidden="true"
+            >
+              <circle cx="8" cy="3" r="1.35" />
+              <circle cx="8" cy="8" r="1.35" />
+              <circle cx="8" cy="13" r="1.35" />
+            </svg>
+          </button>
+
+          {menuOpen && (
+            <div
+              role="menu"
+              className="absolute bottom-full right-0 z-30 mb-1.5 w-44 overflow-hidden rounded-card border border-base-700 bg-base-900 py-1 shadow-card animate-fadeIn"
+            >
+              <button
+                type="button"
+                role="menuitem"
+                onClick={handleClick}
+                className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-neutral-200 transition hover:bg-base-800"
+              >
+                <span aria-hidden="true">▶</span>
+                <span>Play video</span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onToggleWatchedFull(video);
+                }}
+                className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-neutral-200 transition hover:bg-base-800"
+              >
+                <span aria-hidden="true" className={watchedFull ? 'text-emerald-400' : ''}>
+                  ✓
+                </span>
+                <span>{watchedFull ? 'Unmark watched' : 'Mark as watched'}</span>
+              </button>
+
+              {(progressPct > 0 || video.progress?.completed) && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onResetProgress(video.id);
+                  }}
+                  className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-neutral-200 transition hover:bg-base-800"
+                >
+                  <span aria-hidden="true">↺</span>
+                  <span>Reset progress</span>
+                </button>
+              )}
+
+              <div className="my-1 border-t border-base-800" />
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMenuOpen(false);
+                  onRequestDelete(video);
+                }}
+                className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-red-400 transition hover:bg-red-500/10 hover:text-red-300"
+              >
+                <span aria-hidden="true">🗑</span>
+                <span>Delete video</span>
+              </button>
+            </div>
+          )}
         </div>
       </div>
-    </button>
+    </div>
   );
 }

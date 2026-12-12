@@ -3,11 +3,20 @@ export const THUMBNAIL_VERSION = 2;
 const LONG_VIDEO_THUMBNAIL_SECONDS = 30;
 const SHORT_VIDEO_THUMBNAIL_RATIO = 0.05;
 
+export interface ThumbnailResult {
+  blob: Blob | null;
+  duration: number | null;
+}
+
+function normalizeDuration(duration: number): number | null {
+  return Number.isFinite(duration) && duration > 0 ? duration : null;
+}
+
 /**
- * Generates a thumbnail for a video file by seeking to 30s for videos longer
- * than 30s (or 5% of duration for videos <= 30s) and capturing the frame onto a canvas.
+ * Reads only the metadata duration (in seconds) of a video file without seeking
+ * or decoding frames.
  */
-export async function generateThumbnail(file: File): Promise<Blob | null> {
+export async function readVideoDuration(file: File): Promise<number | null> {
   return new Promise((resolve) => {
     const url = URL.createObjectURL(file);
     const video = document.createElement('video');
@@ -17,6 +26,45 @@ export async function generateThumbnail(file: File): Promise<Blob | null> {
     video.src = url;
 
     let settled = false;
+    const finish = (duration: number | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      URL.revokeObjectURL(url);
+      video.removeAttribute('src');
+      video.load();
+      resolve(duration);
+    };
+
+    const timeout = setTimeout(() => finish(null), 5000);
+
+    video.addEventListener('loadedmetadata', () => {
+      finish(normalizeDuration(video.duration));
+    });
+
+    video.addEventListener('error', () => {
+      finish(null);
+    });
+  });
+}
+
+/**
+ * Generates a thumbnail for a video file by seeking to 30s for videos longer
+ * than 30s (or 5% of duration for videos <= 30s) and capturing the frame onto a canvas.
+ * Also returns the video's duration in seconds when available.
+ */
+export async function generateThumbnail(file: File): Promise<ThumbnailResult> {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const video = document.createElement('video');
+    video.preload = 'metadata';
+    video.muted = true;
+    video.playsInline = true;
+    video.src = url;
+
+    let settled = false;
+    let capturedDuration: number | null = null;
+
     const cleanup = () => {
       URL.revokeObjectURL(url);
       video.removeAttribute('src');
@@ -27,19 +75,19 @@ export async function generateThumbnail(file: File): Promise<Blob | null> {
       if (settled) return;
       settled = true;
       cleanup();
-      resolve(blob);
+      resolve({ blob, duration: capturedDuration });
     };
 
     // Guard against files that never fire the expected events.
     const timeout = setTimeout(() => finish(null), 8000);
 
     video.addEventListener('loadedmetadata', () => {
-      const { duration } = video;
+      capturedDuration = normalizeDuration(video.duration);
       const seekTo =
-        Number.isFinite(duration) && duration > 0
-          ? duration > LONG_VIDEO_THUMBNAIL_SECONDS
+        capturedDuration !== null
+          ? capturedDuration > LONG_VIDEO_THUMBNAIL_SECONDS
             ? LONG_VIDEO_THUMBNAIL_SECONDS
-            : duration * SHORT_VIDEO_THUMBNAIL_RATIO
+            : capturedDuration * SHORT_VIDEO_THUMBNAIL_RATIO
           : 0;
       video.currentTime = seekTo;
     });

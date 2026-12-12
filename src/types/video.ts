@@ -12,6 +12,24 @@ export interface DiscoveredVideo {
   handle: FileSystemFileHandle;
 }
 
+/** A subfolder discovered inside the chosen root directory. */
+export interface DiscoveredFolder {
+  name: string;
+  relativePath: string; // e.g. "Season 1" or "Season 1/Extras"
+  parentPath: string; // "" for direct children of the root folder
+}
+
+/** Enriched subfolder metadata ready for the folder browser UI. */
+export interface LibraryFolder {
+  name: string;
+  relativePath: string;
+  parentPath: string;
+  directVideoCount: number;
+  totalVideoCount: number;
+  subfolderCount: number;
+  previewThumbnailUrl: string | null;
+}
+
 /** Metadata persisted in IndexedDB so the library can render before rescanning. */
 export interface VideoMetadata {
   id: string;
@@ -30,6 +48,7 @@ export interface VideoProgress {
   duration: number;
   progress: number; // 0-100
   completed: boolean;
+  watchedFull?: boolean; // sticky once completed; not reset on rewatch
   updatedAt: number;
   lastPlayedAt: number;
 }
@@ -47,14 +66,6 @@ export interface SettingRecord {
   key: string;
   value: unknown;
 }
-
-export type SortOption =
-  | 'name-asc'
-  | 'name-desc'
-  | 'recently-added'
-  | 'recently-played'
-  | 'duration'
-  | 'progress';
 
 export type PlayerSizePreset = 'small' | 'medium' | 'large' | 'full' | 'custom';
 

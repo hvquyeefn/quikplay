@@ -89,6 +89,7 @@ export const videoStore = {
   getAll: () => getAll<VideoMetadata>(STORES.videos),
   get: (id: string) => get<VideoMetadata>(STORES.videos, id),
   put: (video: VideoMetadata) => put(STORES.videos, video),
+  delete: (id: string) => del(STORES.videos, id),
   clear: () => clearStore(STORES.videos),
 };
 
@@ -102,6 +103,7 @@ export const progressStore = {
 export const thumbnailStore = {
   get: (videoId: string) => get<ThumbnailRecord>(STORES.thumbnails, videoId),
   put: (thumb: ThumbnailRecord) => put(STORES.thumbnails, thumb),
+  delete: (videoId: string) => del(STORES.thumbnails, videoId),
   clear: () => clearStore(STORES.thumbnails),
 };
 

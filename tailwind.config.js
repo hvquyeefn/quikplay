@@ -12,9 +12,9 @@ export default {
           600: '#3a3a3a',
         },
         accent: {
-          DEFAULT: '#7c5cff',
-          hover: '#8f72ff',
-          muted: '#7c5cff33',
+          DEFAULT: '#f5f5f5',
+          hover: '#e5e5e5',
+          muted: '#f5f5f526',
         },
       },
       fontFamily: {

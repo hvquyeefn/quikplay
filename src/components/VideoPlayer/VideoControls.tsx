@@ -1,23 +1,22 @@
-import { useState } from 'react';
-import { PLAYBACK_RATES } from '../../hooks/useVideoPlayer';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PlayerSizePreset } from '../../types/video';
 import { formatTime } from '../../utils/format';
+import { SpeedControlPanel } from '../SpeedPopup/SpeedPopup';
 
 interface VideoControlsProps {
+  previewUrl: string | null;
   isPlaying: boolean;
   currentTime: number;
   duration: number;
-  volume: number;
-  muted: boolean;
   playbackRate: number;
   isFullscreen: boolean;
   isPipSupported: boolean;
   isPipActive: boolean;
   sizePreset: PlayerSizePreset;
+  isFullscreenOverlay?: boolean;
+  onPopupOpenChange?: (open: boolean) => void;
   onTogglePlay: () => void;
   onSeek: (time: number) => void;
-  onVolumeChange: (level: number) => void;
-  onToggleMute: () => void;
   onPlaybackRateChange: (rate: number) => void;
   onToggleFullscreen: () => void;
   onTogglePip: () => void;
@@ -32,160 +31,522 @@ const SIZE_OPTIONS: { label: string; value: PlayerSizePreset }[] = [
   { label: 'Custom', value: 'custom' },
 ];
 
+const PREVIEW_WIDTH = 176;
+const DEFAULT_PREVIEW_HEIGHT = 99;
+const SEEK_THROTTLE_MS = 45;
+
 export function VideoControls({
+  previewUrl,
   isPlaying,
   currentTime,
   duration,
-  volume,
-  muted,
   playbackRate,
   isFullscreen,
   isPipSupported,
   isPipActive,
   sizePreset,
+  isFullscreenOverlay = false,
+  onPopupOpenChange,
   onTogglePlay,
   onSeek,
-  onVolumeChange,
-  onToggleMute,
   onPlaybackRateChange,
   onToggleFullscreen,
   onTogglePip,
   onSizeChange,
 }: VideoControlsProps) {
-  const [showSpeedMenu, setShowSpeedMenu] = useState(false);
-  const [showSizeMenu, setShowSizeMenu] = useState(false);
+  const [optionsOpen, setOptionsOpen] = useState(false);
+  const [optionsView, setOptionsView] = useState<'main' | 'speed' | 'size'>('main');
+  const optionsContainerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    onPopupOpenChange?.(optionsOpen);
+  }, [optionsOpen, onPopupOpenChange]);
+
+  useEffect(() => {
+    if (isFullscreen && optionsView === 'size') {
+      setOptionsView('speed');
+    }
+  }, [isFullscreen, optionsView]);
+
+  useEffect(() => {
+    if (!optionsOpen) return;
+
+    const handlePointerDown = (e: PointerEvent) => {
+      if (optionsContainerRef.current && !optionsContainerRef.current.contains(e.target as Node)) {
+        setOptionsOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOptionsOpen(false);
+      }
+    };
+
+    document.addEventListener('pointerdown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [optionsOpen]);
+
+  const currentSizeLabel =
+    SIZE_OPTIONS.find((opt) => opt.value === sizePreset)?.label ?? 'Medium';
+
+  const trackRef = useRef<HTMLDivElement>(null);
+  const previewVideoRef = useRef<HTMLVideoElement>(null);
+  const previewCanvasRef = useRef<HTMLCanvasElement>(null);
+  const pendingSeekTimeRef = useRef<number | null>(null);
+  const lastSeekAtRef = useRef<number>(0);
+  const isDraggingRef = useRef(false);
+
+  const [hoverState, setHoverState] = useState<{
+    time: number;
+    ratio: number;
+    centerPx: number;
+  } | null>(null);
+  const [previewSize, setPreviewSize] = useState<{ width: number; height: number }>({
+    width: PREVIEW_WIDTH,
+    height: DEFAULT_PREVIEW_HEIGHT,
+  });
+  const [hasPreviewFrame, setHasPreviewFrame] = useState(false);
+
+  // Reset preview frame and hover state whenever the loaded video URL changes.
+  useEffect(() => {
+    setHoverState(null);
+    setHasPreviewFrame(false);
+    pendingSeekTimeRef.current = null;
+    isDraggingRef.current = false;
+    setPreviewSize({ width: PREVIEW_WIDTH, height: DEFAULT_PREVIEW_HEIGHT });
+  }, [previewUrl]);
+
+  const drawPreviewFrame = useCallback(() => {
+    const video = previewVideoRef.current;
+    const canvas = previewCanvasRef.current;
+    if (!video || !canvas || video.readyState < 2) return;
+
+    const vw = video.videoWidth || 16;
+    const vh = video.videoHeight || 9;
+    const targetH = Math.max(60, Math.min(140, Math.round((PREVIEW_WIDTH * vh) / vw)));
+
+    if (canvas.width !== PREVIEW_WIDTH || canvas.height !== targetH) {
+      canvas.width = PREVIEW_WIDTH;
+      canvas.height = targetH;
+      setPreviewSize({ width: PREVIEW_WIDTH, height: targetH });
+    }
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    setHasPreviewFrame(true);
+  }, []);
+
+  const triggerPreviewSeek = useCallback((targetTime: number) => {
+    const video = previewVideoRef.current;
+    if (!video) return;
+
+    if (!Number.isFinite(video.duration) || video.duration <= 0) {
+      pendingSeekTimeRef.current = Math.max(0, targetTime);
+      return;
+    }
+
+    const clampedTime = Math.min(Math.max(targetTime, 0), video.duration);
+    const now = performance.now();
+
+    if (video.seeking || now - lastSeekAtRef.current < SEEK_THROTTLE_MS) {
+      pendingSeekTimeRef.current = clampedTime;
+      return;
+    }
+
+    lastSeekAtRef.current = now;
+    pendingSeekTimeRef.current = null;
+    video.currentTime = clampedTime;
+  }, []);
+
+  const handlePreviewLoadedMetadata = useCallback(() => {
+    const video = previewVideoRef.current;
+    if (!video) return;
+    const vw = video.videoWidth || 16;
+    const vh = video.videoHeight || 9;
+    const targetH = Math.max(60, Math.min(140, Math.round((PREVIEW_WIDTH * vh) / vw)));
+    setPreviewSize({ width: PREVIEW_WIDTH, height: targetH });
+
+    if (pendingSeekTimeRef.current !== null && Number.isFinite(video.duration) && video.duration > 0) {
+      const target = Math.min(Math.max(pendingSeekTimeRef.current, 0), video.duration);
+      pendingSeekTimeRef.current = null;
+      lastSeekAtRef.current = performance.now();
+      video.currentTime = target;
+    }
+  }, []);
+
+  const handlePreviewSeeked = useCallback(() => {
+    drawPreviewFrame();
+
+    const pending = pendingSeekTimeRef.current;
+    const video = previewVideoRef.current;
+    if (pending !== null && video) {
+      pendingSeekTimeRef.current = null;
+      if (Math.abs(video.currentTime - pending) > 0.08) {
+        lastSeekAtRef.current = performance.now();
+        video.currentTime = pending;
+      }
+    }
+  }, [drawPreviewFrame]);
+
+  const computeSeekFromClientX = useCallback(
+    (clientX: number) => {
+      const track = trackRef.current;
+      if (!track || duration <= 0) return null;
+      const rect = track.getBoundingClientRect();
+      if (rect.width <= 0) return null;
+
+      const rawX = clientX - rect.left;
+      const ratio = Math.min(1, Math.max(0, rawX / rect.width));
+      const time = ratio * duration;
+
+      const half = PREVIEW_WIDTH / 2;
+      const centerPx = Math.min(
+        Math.max(rawX, half),
+        Math.max(half, rect.width - half),
+      );
+
+      return { time, ratio, centerPx };
+    },
+    [duration],
+  );
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || duration <= 0) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    isDraggingRef.current = true;
+    const computed = computeSeekFromClientX(e.clientX);
+    if (computed) {
+      setHoverState(computed);
+      onSeek(computed.time);
+      triggerPreviewSeek(computed.time);
+    }
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const computed = computeSeekFromClientX(e.clientX);
+    if (!computed) return;
+    setHoverState(computed);
+    triggerPreviewSeek(computed.time);
+    if (isDraggingRef.current) {
+      onSeek(computed.time);
+    }
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (isDraggingRef.current) {
+      isDraggingRef.current = false;
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    }
+  };
+
+  const handlePointerLeave = () => {
+    if (!isDraggingRef.current) {
+      setHoverState(null);
+      pendingSeekTimeRef.current = null;
+    }
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (duration <= 0) return;
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      onSeek(Math.max(0, currentTime - 5));
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      onSeek(Math.min(duration, currentTime + 5));
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      onSeek(0);
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      onSeek(duration);
+    }
+  };
+
+  const playedPct =
+    duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0;
+  const hoverPct = hoverState ? hoverState.ratio * 100 : 0;
 
   return (
-    <div className="w-full space-y-2 rounded-b-card bg-base-900 px-3 py-2.5">
-      {/* Progress bar */}
+    <div
+      className={`w-full px-3 py-2 ${
+        isFullscreenOverlay
+          ? 'rounded-card border border-white/15 bg-black/15 backdrop-blur-[2px] shadow-card'
+          : 'rounded-b-card bg-base-900'
+      }`}
+    >
+      {/* Hidden video decoder used exclusively for seek-bar frame previews */}
+      {previewUrl && (
+        <video
+          ref={previewVideoRef}
+          src={previewUrl}
+          muted
+          playsInline
+          preload="auto"
+          onLoadedMetadata={handlePreviewLoadedMetadata}
+          onSeeked={handlePreviewSeeked}
+          className="hidden"
+        />
+      )}
+
+      {/* Single compact row: Play/Pause, time, seek bar, duration, PiP, Fullscreen, More popup */}
       <div className="flex items-center gap-2">
-        <span className="w-11 shrink-0 text-right text-[11px] tabular-nums text-neutral-400">
+        <button
+          type="button"
+          onClick={onTogglePlay}
+          aria-label={isPlaying ? 'Pause' : 'Play'}
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-neutral-100 text-xs text-neutral-900 transition hover:bg-neutral-200"
+        >
+          {isPlaying ? '❚❚' : '▶'}
+        </button>
+
+        <span
+          className={`shrink-0 text-right text-[11px] tabular-nums ${
+            isFullscreenOverlay ? 'text-white/90 drop-shadow' : 'text-neutral-400'
+          }`}
+        >
           {formatTime(currentTime)}
         </span>
-        <input
-          type="range"
-          min={0}
-          max={Math.max(duration, 0.1)}
-          step={0.1}
-          value={Math.min(currentTime, duration || 0)}
-          onChange={(e) => onSeek(Number(e.target.value))}
-          className="h-1.5 flex-1 cursor-pointer appearance-none rounded-full bg-base-700 accent-accent"
-        />
-        <span className="w-11 shrink-0 text-[11px] tabular-nums text-neutral-400">
-          {formatTime(duration)}
-        </span>
-      </div>
 
-      {/* Buttons row */}
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-3">
-          <button
-            onClick={onTogglePlay}
-            aria-label={isPlaying ? 'Pause' : 'Play'}
-            className="flex h-8 w-8 items-center justify-center rounded-full bg-accent text-white transition hover:bg-accent-hover"
-          >
-            {isPlaying ? '❚❚' : '▶'}
-          </button>
-
-          <div className="flex items-center gap-1.5">
-            <button
-              onClick={onToggleMute}
-              aria-label={muted ? 'Unmute' : 'Mute'}
-              className="text-neutral-300 transition hover:text-white"
+        <div
+          ref={trackRef}
+          role="slider"
+          tabIndex={0}
+          aria-label="Seek video"
+          aria-valuemin={0}
+          aria-valuemax={duration || 0}
+          aria-valuenow={currentTime}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerUp}
+          onPointerLeave={handlePointerLeave}
+          onKeyDown={handleKeyDown}
+          className="group relative flex h-5 min-w-0 flex-1 cursor-pointer touch-none items-center select-none"
+        >
+          {/* Floating preview tooltip */}
+          {hoverState && duration > 0 && (
+            <div
+              style={{
+                left: `${hoverState.centerPx}px`,
+                width: `${previewSize.width}px`,
+                transform: 'translateX(-50%)',
+              }}
+              className="pointer-events-none absolute bottom-full z-30 mb-2.5 flex flex-col items-center overflow-hidden rounded-md border border-base-600 bg-base-950 shadow-card"
             >
-              {muted || volume === 0 ? '🔇' : volume < 0.5 ? '🔉' : '🔊'}
-            </button>
-            <input
-              type="range"
-              min={0}
-              max={1}
-              step={0.05}
-              value={muted ? 0 : volume}
-              onChange={(e) => onVolumeChange(Number(e.target.value))}
-              className="h-1.5 w-20 cursor-pointer appearance-none rounded-full bg-base-700 accent-accent"
-            />
-          </div>
-        </div>
-
-        <div className="flex items-center gap-1.5">
-          {/* Playback speed */}
-          <div className="relative">
-            <button
-              onClick={() => setShowSpeedMenu((s) => !s)}
-              className="rounded-md px-2 py-1 text-xs font-medium text-neutral-300 transition hover:bg-base-800"
-            >
-              {playbackRate}x
-            </button>
-            {showSpeedMenu && (
-              <div className="absolute bottom-full right-0 mb-1 flex w-20 flex-col overflow-hidden rounded-md border border-base-700 bg-base-800 shadow-card">
-                {PLAYBACK_RATES.map((rate) => (
-                  <button
-                    key={rate}
-                    onClick={() => {
-                      onPlaybackRateChange(rate);
-                      setShowSpeedMenu(false);
-                    }}
-                    className={`px-3 py-1.5 text-left text-xs hover:bg-base-700 ${
-                      rate === playbackRate ? 'text-accent' : 'text-neutral-300'
-                    }`}
-                  >
-                    {rate}x
-                  </button>
-                ))}
+              <div
+                style={{ width: `${previewSize.width}px`, height: `${previewSize.height}px` }}
+                className="relative flex items-center justify-center bg-black"
+              >
+                <canvas
+                  ref={previewCanvasRef}
+                  width={previewSize.width}
+                  height={previewSize.height}
+                  className={`h-full w-full object-contain transition-opacity duration-75 ${
+                    hasPreviewFrame ? 'opacity-100' : 'opacity-0'
+                  }`}
+                />
+                {!hasPreviewFrame && (
+                  <span className="absolute h-4 w-4 animate-spin rounded-full border-2 border-neutral-600 border-t-neutral-100" />
+                )}
               </div>
-            )}
-          </div>
-
-          {/* Size selector */}
-          <div className="relative">
-            <button
-              onClick={() => setShowSizeMenu((s) => !s)}
-              aria-label="Player size"
-              className="rounded-md px-2 py-1 text-xs font-medium text-neutral-300 transition hover:bg-base-800"
-            >
-              ⤢
-            </button>
-            {showSizeMenu && (
-              <div className="absolute bottom-full right-0 mb-1 flex w-32 flex-col overflow-hidden rounded-md border border-base-700 bg-base-800 shadow-card">
-                {SIZE_OPTIONS.map((opt) => (
-                  <button
-                    key={opt.value}
-                    onClick={() => {
-                      onSizeChange(opt.value);
-                      setShowSizeMenu(false);
-                    }}
-                    className={`px-3 py-1.5 text-left text-xs hover:bg-base-700 ${
-                      opt.value === sizePreset ? 'text-accent' : 'text-neutral-300'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {isPipSupported && (
-            <button
-              onClick={onTogglePip}
-              aria-label="Picture in picture"
-              className={`rounded-md px-2 py-1 text-xs transition hover:bg-base-800 ${
-                isPipActive ? 'text-accent' : 'text-neutral-300'
-              }`}
-            >
-              ▢
-            </button>
+              <span className="w-full bg-base-950 px-2 py-1 text-center text-[11px] font-medium tabular-nums text-neutral-100">
+                {formatTime(hoverState.time)}
+              </span>
+            </div>
           )}
 
+          {/* Track */}
+          <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-base-700 transition-all group-hover:h-2">
+            {hoverState && (
+              <div
+                className="absolute inset-y-0 left-0 bg-white/25"
+                style={{ width: `${hoverPct}%` }}
+              />
+            )}
+            <div
+              className="absolute inset-y-0 left-0 bg-neutral-100"
+              style={{ width: `${playedPct}%` }}
+            />
+          </div>
+
+          {/* Hover cursor indicator line */}
+          {hoverState && (
+            <span
+              style={{ left: `${hoverPct}%` }}
+              className="pointer-events-none absolute top-1/2 h-3 w-0.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white/80"
+            />
+          )}
+
+          {/* Active playback thumb */}
+          <span
+            style={{ left: `${playedPct}%` }}
+            className="pointer-events-none absolute top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white opacity-0 shadow ring-2 ring-neutral-950/60 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"
+          />
+        </div>
+
+        <span
+          className={`shrink-0 text-[11px] tabular-nums ${
+            isFullscreenOverlay ? 'text-white/90 drop-shadow' : 'text-neutral-400'
+          }`}
+        >
+          {formatTime(duration)}
+        </span>
+
+        {isPipSupported && !isFullscreen && (
           <button
-            onClick={onToggleFullscreen}
-            aria-label="Fullscreen"
-            className={`rounded-md px-2 py-1 text-xs transition hover:bg-base-800 ${
-              isFullscreen ? 'text-accent' : 'text-neutral-300'
+            type="button"
+            onClick={onTogglePip}
+            aria-label="Picture in picture"
+            title="Picture in picture"
+            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition hover:bg-base-800 ${
+              isPipActive ? 'text-neutral-100' : 'text-neutral-300 hover:text-white'
             }`}
           >
-            {isFullscreen ? '⤡' : '⤢'}
+            <svg className="h-4 w-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
+              <rect x="1.5" y="2.5" width="13" height="11" rx="1.5" />
+              <rect x="7.5" y="7.5" width="5" height="4" rx="0.8" fill="currentColor" stroke="none" />
+            </svg>
           </button>
+        )}
+
+        <button
+          type="button"
+          onClick={onToggleFullscreen}
+          aria-label={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+          title={isFullscreen ? 'Exit fullscreen (F)' : 'Fullscreen (F)'}
+          className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition hover:bg-base-800 ${
+            isFullscreen ? 'text-neutral-100' : 'text-neutral-300 hover:text-white'
+          }`}
+        >
+          {isFullscreen ? (
+            <svg className="h-4 w-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+              <path d="M6 2.5V6H2.5M10 2.5V6h3.5M6 13.5V10H2.5M10 13.5V10h3.5" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          ) : (
+            <svg className="h-4 w-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true">
+              <path d="M2.5 6V2.5H6M13.5 6V2.5H10M2.5 10v3.5H6M13.5 10v3.5H10" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          )}
+        </button>
+
+        {/* Expanded options popup: Speed (this video only) & Player size (hidden in fullscreen) */}
+        <div ref={optionsContainerRef} className="relative shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setOptionsView(isFullscreen ? 'speed' : 'main');
+              setOptionsOpen((prev) => !prev);
+            }}
+            aria-label="More playback options"
+            aria-haspopup="dialog"
+            aria-expanded={optionsOpen}
+            title={isFullscreen ? 'Playback speed' : 'Speed & player size'}
+            className={`flex h-7 w-7 items-center justify-center rounded-md transition ${
+              optionsOpen
+                ? 'bg-white/15 text-white'
+                : 'text-neutral-300 hover:bg-base-800 hover:text-white'
+            }`}
+          >
+            <svg className="h-4 w-4" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+              <circle cx="8" cy="3" r="1.3" />
+              <circle cx="8" cy="8" r="1.3" />
+              <circle cx="8" cy="13" r="1.3" />
+            </svg>
+          </button>
+
+          {optionsOpen && (
+            <div
+              role="dialog"
+              aria-label="Playback options"
+              className={`absolute bottom-full right-0 z-40 mb-2 overflow-hidden rounded-2xl border border-base-700 bg-neutral-900/95 shadow-card backdrop-blur-md animate-fadeIn ${
+                optionsView === 'speed' ? 'w-80 max-w-[calc(100vw-2rem)] p-4' : 'w-56 p-1.5'
+              }`}
+            >
+              {optionsView === 'main' && !isFullscreen && (
+                <div className="flex flex-col gap-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setOptionsView('speed')}
+                    className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs text-neutral-200 transition hover:bg-white/10"
+                  >
+                    <span>Speed</span>
+                    <span className="flex items-center gap-1 tabular-nums text-neutral-400">
+                      <span>{playbackRate.toFixed(2)}x</span>
+                      <span aria-hidden="true">›</span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setOptionsView('size')}
+                    className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs text-neutral-200 transition hover:bg-white/10"
+                  >
+                    <span>Player size</span>
+                    <span className="flex items-center gap-1 text-neutral-400">
+                      <span>{currentSizeLabel}</span>
+                      <span aria-hidden="true">›</span>
+                    </span>
+                  </button>
+                </div>
+              )}
+
+              {optionsView === 'speed' && (
+                <div>
+                  {!isFullscreen && (
+                    <button
+                      type="button"
+                      onClick={() => setOptionsView('main')}
+                      className="mb-2 flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-neutral-400 transition hover:bg-white/10 hover:text-white"
+                    >
+                      <span aria-hidden="true">←</span>
+                      <span>Back</span>
+                    </button>
+                  )}
+                  <SpeedControlPanel
+                    playbackRate={playbackRate}
+                    onChange={onPlaybackRateChange}
+                    subtitle="Applies to this video only"
+                  />
+                </div>
+              )}
+
+              {optionsView === 'size' && !isFullscreen && (
+                <div className="flex flex-col gap-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setOptionsView('main')}
+                    className="mb-1 flex items-center gap-1 border-b border-base-800 px-3 py-1.5 text-xs text-neutral-400 transition hover:text-white"
+                  >
+                    <span aria-hidden="true">←</span>
+                    <span>Player size</span>
+                  </button>
+                  {SIZE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => {
+                        onSizeChange(opt.value);
+                        setOptionsOpen(false);
+                      }}
+                      className={`flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-xs transition hover:bg-white/10 ${
+                        opt.value === sizePreset ? 'font-medium text-neutral-100' : 'text-neutral-200'
+                      }`}
+                    >
+                      <span>{opt.label}</span>
+                      {opt.value === sizePreset && <span aria-hidden="true">✓</span>}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
     </div>

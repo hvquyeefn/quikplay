@@ -1,56 +1,145 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-export const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2] as const;
+export const SMALL_PLAYER_WIDTH = 480;
+export const MIN_PIP_WIDTH = 260;
 
-export function useVideoPlayer() {
-  const videoRef = useRef<HTMLVideoElement>(null);
+interface UseVideoPlayerOptions {
+  playbackRate?: number;
+  onPlaybackRateChange?: (rate: number) => void;
+}
+
+export function computeMaxPipWidth(aspectRatio: number): number {
+  if (typeof window === 'undefined') return 960;
+  const maxByViewportWidth = Math.max(MIN_PIP_WIDTH, window.innerWidth - 32);
+  const maxByViewportHeight = Math.max(
+    MIN_PIP_WIDTH,
+    Math.floor((window.innerHeight - 64) * aspectRatio),
+  );
+  return Math.max(MIN_PIP_WIDTH, Math.min(1200, maxByViewportWidth, maxByViewportHeight));
+}
+
+export function useVideoPlayer(options: UseVideoPlayerOptions = {}) {
+  const { playbackRate: controlledPlaybackRate, onPlaybackRateChange } = options;
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [videoElement, setVideoElement] = useState<HTMLVideoElement | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+
+  const attachVideoRef = useCallback((node: HTMLVideoElement | null) => {
+    videoRef.current = node;
+    setVideoElement(node);
+  }, []);
 
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
-  const [volume, setVolume] = useState(1);
-  const [muted, setMuted] = useState(false);
-  const [playbackRate, setPlaybackRate] = useState(1);
+  const [videoAspectRatio, setVideoAspectRatio] = useState(16 / 9);
+  const [internalPlaybackRate, setInternalPlaybackRate] = useState(1);
+  const playbackRate = controlledPlaybackRate ?? internalPlaybackRate;
+  const playbackRateRef = useRef(playbackRate);
+  playbackRateRef.current = playbackRate;
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [isPipActive, setIsPipActive] = useState(false);
-  const [isPipSupported] = useState(
-    typeof document !== 'undefined' && 'pictureInPictureEnabled' in document,
-  );
+  const [pipMode, setPipMode] = useState<'none' | 'auto' | 'manual'>('none');
+  const isPipActive = pipMode !== 'none';
+  const [pipWidth, setPipWidth] = useState(SMALL_PLAYER_WIDTH);
+  const [viewportTick, setViewportTick] = useState(0);
+  const isPipSupported = true;
+  const togglePlayInterceptorRef = useRef<(() => boolean) | null>(null);
+
+  const registerTogglePlayInterceptor = useCallback((fn: (() => boolean) | null) => {
+    togglePlayInterceptorRef.current = fn;
+  }, []);
+
+  const resetPlaybackState = useCallback(() => {
+    setIsPlaying(false);
+    setCurrentTime(0);
+    setDuration(0);
+  }, []);
 
   useEffect(() => {
-    const video = videoRef.current;
-    if (!video) return;
+    const onWindowResize = () => setViewportTick((t) => t + 1);
+    window.addEventListener('resize', onWindowResize);
+    return () => window.removeEventListener('resize', onWindowResize);
+  }, []);
 
-    const onPlay = () => setIsPlaying(true);
-    const onPause = () => setIsPlaying(false);
-    const onTimeUpdate = () => setCurrentTime(video.currentTime);
-    const onLoadedMetadata = () => setDuration(video.duration);
-    const onVolumeChange = () => {
-      setVolume(video.volume);
-      setMuted(video.muted);
+  useEffect(() => {
+    const video = videoElement;
+    if (!video) {
+      resetPlaybackState();
+      return;
+    }
+
+    const applyPlaybackRate = () => {
+      const target = playbackRateRef.current;
+      if (Math.abs(video.playbackRate - target) > 0.001) {
+        video.playbackRate = target;
+      }
     };
-    const onEnterPip = () => setIsPipActive(true);
-    const onLeavePip = () => setIsPipActive(false);
+
+    const syncAspectRatio = () => {
+      if (video.videoWidth > 0 && video.videoHeight > 0) {
+        setVideoAspectRatio(video.videoWidth / video.videoHeight);
+      }
+    };
+
+    const onPlay = () => {
+      applyPlaybackRate();
+      setIsPlaying(true);
+    };
+    const onPause = () => setIsPlaying(false);
+    const onEnded = () => setIsPlaying(false);
+    const onTimeUpdate = () => setCurrentTime(video.currentTime);
+    const onSeeked = () => setCurrentTime(video.currentTime);
+    const onLoadedMetadata = () => {
+      applyPlaybackRate();
+      syncAspectRatio();
+      setDuration(Number.isFinite(video.duration) ? video.duration : 0);
+      setCurrentTime(Number.isFinite(video.currentTime) ? video.currentTime : 0);
+    };
+    const onCanPlay = () => {
+      applyPlaybackRate();
+      syncAspectRatio();
+    };
+    const onDurationChange = () => {
+      setDuration(Number.isFinite(video.duration) ? video.duration : 0);
+    };
+    const onEmptied = () => {
+      resetPlaybackState();
+    };
+
+    // Rely on device volume: keep the <video> element unmuted at full level.
+    video.volume = 1;
+    video.muted = false;
+    applyPlaybackRate();
 
     video.addEventListener('play', onPlay);
     video.addEventListener('pause', onPause);
+    video.addEventListener('ended', onEnded);
     video.addEventListener('timeupdate', onTimeUpdate);
+    video.addEventListener('seeked', onSeeked);
     video.addEventListener('loadedmetadata', onLoadedMetadata);
-    video.addEventListener('volumechange', onVolumeChange);
-    video.addEventListener('enterpictureinpicture', onEnterPip);
-    video.addEventListener('leavepictureinpicture', onLeavePip);
+    video.addEventListener('canplay', onCanPlay);
+    video.addEventListener('durationchange', onDurationChange);
+    video.addEventListener('emptied', onEmptied);
 
     return () => {
       video.removeEventListener('play', onPlay);
       video.removeEventListener('pause', onPause);
+      video.removeEventListener('ended', onEnded);
       video.removeEventListener('timeupdate', onTimeUpdate);
+      video.removeEventListener('seeked', onSeeked);
       video.removeEventListener('loadedmetadata', onLoadedMetadata);
-      video.removeEventListener('volumechange', onVolumeChange);
-      video.removeEventListener('enterpictureinpicture', onEnterPip);
-      video.removeEventListener('leavepictureinpicture', onLeavePip);
+      video.removeEventListener('canplay', onCanPlay);
+      video.removeEventListener('durationchange', onDurationChange);
+      video.removeEventListener('emptied', onEmptied);
     };
-  }, [videoRef.current]);
+  }, [videoElement, resetPlaybackState]);
+
+  useEffect(() => {
+    const video = videoElement ?? videoRef.current;
+    if (video && Math.abs(video.playbackRate - playbackRate) > 0.001) {
+      video.playbackRate = playbackRate;
+    }
+  }, [videoElement, playbackRate]);
 
   useEffect(() => {
     const onFullscreenChange = () => {
@@ -63,6 +152,9 @@ export function useVideoPlayer() {
   const play = useCallback(() => videoRef.current?.play().catch(() => {}), []);
   const pause = useCallback(() => videoRef.current?.pause(), []);
   const togglePlay = useCallback(() => {
+    if (togglePlayInterceptorRef.current?.()) {
+      return;
+    }
     const video = videoRef.current;
     if (!video) return;
     if (video.paused) video.play().catch(() => {});
@@ -84,34 +176,40 @@ export function useVideoPlayer() {
     [seekTo],
   );
 
-  const setVolumeLevel = useCallback((level: number) => {
-    const video = videoRef.current;
-    if (!video) return;
-    const clamped = Math.min(Math.max(level, 0), 1);
-    video.volume = clamped;
-    if (clamped > 0 && video.muted) video.muted = false;
-  }, []);
-
-  const changeVolumeBy = useCallback(
-    (delta: number) => {
+  const changePlaybackRate = useCallback(
+    (rate: number) => {
       const video = videoRef.current;
-      if (!video) return;
-      setVolumeLevel(video.volume + delta);
+      if (video) {
+        video.playbackRate = rate;
+      }
+      if (onPlaybackRateChange) {
+        onPlaybackRateChange(rate);
+      } else {
+        setInternalPlaybackRate(rate);
+      }
     },
-    [setVolumeLevel],
+    [onPlaybackRateChange],
   );
 
-  const toggleMute = useCallback(() => {
-    const video = videoRef.current;
-    if (!video) return;
-    video.muted = !video.muted;
+  const exitPip = useCallback(async () => {
+    setPipMode('none');
   }, []);
 
-  const changePlaybackRate = useCallback((rate: number) => {
-    const video = videoRef.current;
-    if (!video) return;
-    video.playbackRate = rate;
-    setPlaybackRate(rate);
+  const setAutoPip = useCallback((active: boolean) => {
+    setPipMode((prev) => {
+      if (active) {
+        return prev === 'none' ? 'auto' : prev;
+      }
+      return prev === 'auto' ? 'none' : prev;
+    });
+  }, []);
+
+  const togglePip = useCallback(async () => {
+    if (!videoRef.current) return;
+    if (document.fullscreenElement) {
+      await document.exitFullscreen().catch(() => {});
+    }
+    setPipMode((prev) => (prev === 'none' ? 'manual' : 'none'));
   }, []);
 
   const toggleFullscreen = useCallback(() => {
@@ -120,46 +218,51 @@ export function useVideoPlayer() {
     if (document.fullscreenElement) {
       document.exitFullscreen().catch(() => {});
     } else {
+      setPipMode('none');
       container.requestFullscreen().catch(() => {});
     }
   }, []);
 
-  const togglePip = useCallback(async () => {
-    const video = videoRef.current;
-    if (!video || !isPipSupported) return;
-    try {
-      if (document.pictureInPictureElement) {
-        await document.exitPictureInPicture();
-      } else {
-        await video.requestPictureInPicture();
-      }
-    } catch {
-      // Ignore - PiP can fail if the video isn't ready yet.
-    }
-  }, [isPipSupported]);
+  const updatePipWidth = useCallback(
+    (nextWidth: number) => {
+      const maxW = computeMaxPipWidth(videoAspectRatio);
+      setPipWidth(Math.round(Math.min(maxW, Math.max(MIN_PIP_WIDTH, nextWidth))));
+    },
+    [videoAspectRatio],
+  );
+
+  // Recompute clamped PiP dimensions whenever viewport or video aspect ratio changes.
+  void viewportTick;
+  const maxPipWidth = computeMaxPipWidth(videoAspectRatio);
+  const effectivePipWidth = Math.min(maxPipWidth, Math.max(MIN_PIP_WIDTH, pipWidth));
+  const pipHeight = isPipActive ? Math.round(effectivePipWidth / videoAspectRatio) : 0;
 
   return {
     videoRef,
+    attachVideoRef,
     containerRef,
+    resetPlaybackState,
     isPlaying,
     currentTime,
     duration,
-    volume,
-    muted,
+    videoAspectRatio,
     playbackRate,
     isFullscreen,
     isPipActive,
     isPipSupported,
+    pipWidth: effectivePipWidth,
+    pipHeight,
+    setPipWidth: updatePipWidth,
     play,
     pause,
     togglePlay,
+    registerTogglePlayInterceptor,
     seekTo,
     seekBy,
-    setVolumeLevel,
-    changeVolumeBy,
-    toggleMute,
     changePlaybackRate,
     toggleFullscreen,
     togglePip,
+    setAutoPip,
+    exitPip,
   };
 }

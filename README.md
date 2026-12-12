@@ -1,4 +1,4 @@
-# Local Video Player
+# QuikPlay
 
 A local, browser-based video player for a folder of videos on your computer. No backend, no
 upload, no account — everything runs on `localhost` and videos are streamed straight from disk

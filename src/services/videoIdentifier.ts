@@ -1,17 +1,40 @@
 /**
  * Blob URLs and File objects are not stable across sessions, so we derive a
- * stable id from file attributes that don't change between app loads:
- * relative path, name, size and lastModified. This keeps saved progress
- * correctly linked to the same file even after re-selecting the folder.
+ * stable canonical id from file attributes that don't depend on which parent
+ * folder was selected: name, size and lastModified. This keeps saved progress
+ * synced whether the user opens a subfolder directly or a parent folder.
  */
 export async function computeVideoId(params: {
-  relativePath: string;
   name: string;
   size: number;
   lastModified: number;
 }): Promise<string> {
-  const raw = `${params.relativePath}|${params.name}|${params.size}|${params.lastModified}`;
+  return hashString(`${params.name}|${params.size}|${params.lastModified}`);
+}
 
+/**
+ * Legacy IDs previously included `relativePath` in the hash. When a user opens
+ * a parent folder after previously opening a subfolder (or vice versa), we
+ * generate all candidate legacy path-suffix IDs so existing watch progress can
+ * be migrated seamlessly into the canonical ID.
+ */
+export async function computeLegacyVideoIds(params: {
+  relativePath: string;
+  name: string;
+  size: number;
+  lastModified: number;
+}): Promise<string[]> {
+  const parts = params.relativePath.split('/').filter(Boolean);
+  const ids: string[] = [];
+  for (let i = 0; i < parts.length; i += 1) {
+    const suffix = parts.slice(i).join('/');
+    const raw = `${suffix}|${params.name}|${params.size}|${params.lastModified}`;
+    ids.push(await hashString(raw));
+  }
+  return ids;
+}
+
+async function hashString(raw: string): Promise<string> {
   if (crypto?.subtle?.digest) {
     const encoded = new TextEncoder().encode(raw);
     const digest = await crypto.subtle.digest('SHA-256', encoded);

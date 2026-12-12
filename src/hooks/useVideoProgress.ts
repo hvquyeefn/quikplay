@@ -19,9 +19,13 @@ export function useVideoProgress({ videoId, videoRef, onSaved }: UseVideoProgres
   const [loadedProgressVideoId, setLoadedProgressVideoId] = useState<string | null>(null);
   const [isLoadingProgress, setIsLoadingProgress] = useState(false);
   const lastSaveRef = useRef(0);
+  const activeVideoIdRef = useRef<string | null>(videoId);
+  activeVideoIdRef.current = videoId;
+  const watchedFullRef = useRef(false);
 
   // Load any saved progress whenever the active video changes.
   useEffect(() => {
+    watchedFullRef.current = false;
     if (!videoId) {
       setSavedProgress(null);
       setLoadedProgressVideoId(null);
@@ -33,6 +37,7 @@ export function useVideoProgress({ videoId, videoRef, onSaved }: UseVideoProgres
       .get(videoId)
       .then((progress) => {
         if (!cancelled) {
+          watchedFullRef.current = Boolean(progress?.watchedFull || progress?.completed);
           setSavedProgress(progress ?? null);
           setLoadedProgressVideoId(videoId);
         }
@@ -47,21 +52,38 @@ export function useVideoProgress({ videoId, videoRef, onSaved }: UseVideoProgres
 
   const persist = useCallback(
     async (currentTime: number, duration: number) => {
-      if (!videoId || !Number.isFinite(duration) || duration <= 0) return;
+      const targetVideoId = videoId;
+      if (!targetVideoId || !Number.isFinite(duration) || duration <= 0) return;
+
+      let wasWatchedFull = watchedFullRef.current;
+      if (!wasWatchedFull) {
+        const existing = await progressStore.get(targetVideoId);
+        wasWatchedFull = Boolean(existing?.watchedFull || existing?.completed);
+      }
 
       const ratio = currentTime / duration;
+      const isCompletedNow = ratio >= COMPLETED_THRESHOLD;
+      const watchedFull = wasWatchedFull || isCompletedNow;
+
+      if (activeVideoIdRef.current === targetVideoId) {
+        watchedFullRef.current = watchedFull;
+      }
+
       const progress: VideoProgress = {
-        videoId,
+        videoId: targetVideoId,
         currentTime,
         duration,
         progress: Math.min(100, Math.max(0, ratio * 100)),
-        completed: ratio >= COMPLETED_THRESHOLD,
+        completed: isCompletedNow,
+        watchedFull,
         updatedAt: Date.now(),
         lastPlayedAt: Date.now(),
       };
 
       await progressStore.put(progress);
-      setSavedProgress(progress);
+      if (activeVideoIdRef.current === targetVideoId) {
+        setSavedProgress(progress);
+      }
       onSaved?.(progress);
     },
     [videoId, onSaved],
@@ -102,5 +124,10 @@ export function useVideoProgress({ videoId, videoRef, onSaved }: UseVideoProgres
     };
   }, [videoId, videoRef, persist]);
 
-  return { savedProgress, loadedProgressVideoId, isLoadingProgress, persist };
+  const syncProgress = useCallback((progress: VideoProgress | null) => {
+    watchedFullRef.current = Boolean(progress?.watchedFull || progress?.completed);
+    setSavedProgress(progress);
+  }, []);
+
+  return { savedProgress, loadedProgressVideoId, isLoadingProgress, persist, syncProgress };
 }
