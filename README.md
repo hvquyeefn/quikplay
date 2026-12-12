@@ -4,6 +4,8 @@ A local, browser-based video player for folders of videos on your computer. No b
 upload, no account — everything runs on `localhost` and videos are read straight from disk
 via the File System Access API.
 
+![QuikPlay UI Overview](docs/images/ui-overview.jpg)
+
 ## Requirements
 
 - **Chrome or Edge on desktop** (the File System Access API isn't supported on Firefox/Safari).
@@ -30,6 +32,8 @@ npm run preview
 ```
 
 ## Features & Usage
+
+![QuikPlay Key Features — Hover Preview, Custom Seek & Speed, Auto Mini-Player](docs/images/features-overview.jpg)
 
 ### 1. Folder Library & Navigation
 - Click **Choose Video Folder** to grant read access and recursively scan a folder for videos and subfolders.
