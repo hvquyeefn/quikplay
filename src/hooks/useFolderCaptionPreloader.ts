@@ -15,9 +15,9 @@ import type {
 } from '../types/captions';
 import type { LibraryVideo } from '../types/video';
 import {
-  PRELOAD_CHUNK_DURATION_SEC,
-  PRELOAD_CHUNK_STEP_SEC,
+  PRELOAD_MAX_CHUNK_SEC,
   computeTotalCoveredSeconds,
+  findNextUncoveredRange,
   isRangeCovered,
   isRecordComplete,
   mergeCues,
@@ -338,41 +338,49 @@ export function useFolderCaptionPreloader({
           let windows: CaptionWindow[] = matchingExisting
             ? [...matchingExisting.processedWindows]
             : [];
+          let plannedWindows: CaptionWindow[] = [...windows];
+          let cursor = 0;
 
-          for (let start = 0; start < totalDuration - 0.05; start += PRELOAD_CHUNK_STEP_SEC) {
+          while (cursor < totalDuration - 0.05) {
             if (itemController.signal.aborted || !isQueueRunningRef.current) {
               throw new DOMException('Aborted', 'AbortError');
             }
 
-            const acceptEnd = Math.min(totalDuration, start + PRELOAD_CHUNK_STEP_SEC);
-            const pct = Math.min(100, Math.round((acceptEnd / totalDuration) * 100));
+            const nextRange = findNextUncoveredRange(
+              plannedWindows,
+              cursor,
+              totalDuration,
+              PRELOAD_MAX_CHUNK_SEC,
+            );
+            if (!nextRange) break;
 
-            if (isRangeCovered(windows, start, acceptEnd)) {
-              await pendingTranslatePromise;
-              updateQueue((prev) =>
-                prev.map((item) =>
-                  item.videoId === nextItem.videoId ? { ...item, progressPct: pct } : item,
-                ),
-              );
-              continue;
-            }
+            const segStart = nextRange.start;
+            const chunkEnd = nextRange.end;
 
-            const chunkEnd = Math.min(totalDuration, start + PRELOAD_CHUNK_DURATION_SEC);
-            const extracted = await extractor.extractChunk(start, chunkEnd);
+            const extracted = await extractor.extractChunk(segStart, chunkEnd);
             if (itemController.signal.aborted || !isQueueRunningRef.current) {
               throw new DOMException('Aborted', 'AbortError');
             }
 
             if (extracted.hasSpeechEnergy && extracted.audio.length > 0) {
-              // Step A: Run Whisper ASR on asrWorker (while previous chunk translates on translatorWorker).
+              // Step A: Run Silero VAD + Whisper ASR on asrWorker with smart boundary splitting.
               const asrResult = await captionWorkerClient.transcribeChunk({
                 priority: 'low',
                 modelPreset: activePreset,
-                chunkStartSec: start,
+                chunkStartSec: segStart,
                 chunkEndSec: chunkEnd,
+                allowSmartSplit: nextRange.canSplit,
                 audio: extracted.audio,
                 signal: itemController.signal,
               });
+
+              const segEnd = Math.min(
+                chunkEnd,
+                Math.max(segStart + 1, asrResult.effectiveEndSec),
+              );
+              cursor = segEnd;
+              plannedWindows = mergeWindows([...plannedWindows, { start: segStart, end: segEnd }]);
+              const segPct = Math.min(100, Math.round((segEnd / totalDuration) * 100));
 
               // Step B: Ensure previous chunk's translation & persistence completed in order.
               await pendingTranslatePromise;
@@ -386,7 +394,7 @@ export function useFolderCaptionPreloader({
                   asrResult.segments.length > 0
                     ? await captionWorkerClient.translateSegments({
                         priority: 'low',
-                        chunkStartSec: start,
+                        chunkStartSec: segStart,
                         segments: asrResult.segments,
                         signal: itemController.signal,
                       })
@@ -394,8 +402,8 @@ export function useFolderCaptionPreloader({
 
                 if (itemController.signal.aborted) return;
 
-                cues = mergeCues(cues, incomingCues, start, acceptEnd);
-                windows = mergeWindows([...windows, { start, end: acceptEnd }]);
+                cues = mergeCues(cues, incomingCues, segStart, segEnd);
+                windows = mergeWindows([...windows, { start: segStart, end: segEnd }]);
                 const isNowDone = isRangeCovered(windows, 0, Math.max(0, totalDuration - 0.5));
 
                 await captionStore
@@ -413,17 +421,22 @@ export function useFolderCaptionPreloader({
                 captionWorkerClient.emitCacheUpdated(liveVideo.id);
                 updateQueue((prev) =>
                   prev.map((item) =>
-                    item.videoId === nextItem.videoId ? { ...item, progressPct: pct } : item,
+                    item.videoId === nextItem.videoId ? { ...item, progressPct: segPct } : item,
                   ),
                 );
               })();
             } else {
+              const segEnd = chunkEnd;
+              cursor = segEnd;
+              plannedWindows = mergeWindows([...plannedWindows, { start: segStart, end: segEnd }]);
+              const segPct = Math.min(100, Math.round((segEnd / totalDuration) * 100));
+
               await pendingTranslatePromise;
               if (itemController.signal.aborted || !isQueueRunningRef.current) {
                 throw new DOMException('Aborted', 'AbortError');
               }
 
-              windows = mergeWindows([...windows, { start, end: acceptEnd }]);
+              windows = mergeWindows([...windows, { start: segStart, end: segEnd }]);
               const isNowDone = isRangeCovered(windows, 0, Math.max(0, totalDuration - 0.5));
 
               await captionStore
@@ -441,7 +454,7 @@ export function useFolderCaptionPreloader({
               captionWorkerClient.emitCacheUpdated(liveVideo.id);
               updateQueue((prev) =>
                 prev.map((item) =>
-                  item.videoId === nextItem.videoId ? { ...item, progressPct: pct } : item,
+                  item.videoId === nextItem.videoId ? { ...item, progressPct: segPct } : item,
                 ),
               );
             }

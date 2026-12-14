@@ -3,8 +3,7 @@ import type { CaptionCue, CaptionDisplayMode, CaptionRecord, CaptionWindow } fro
 export const CAPTION_CHUNK_STEP_SEC = 10;
 export const CAPTION_CHUNK_DURATION_SEC = 12;
 
-export const PRELOAD_CHUNK_STEP_SEC = 24;
-export const PRELOAD_CHUNK_DURATION_SEC = 28;
+export const PRELOAD_MAX_CHUNK_SEC = 30;
 
 export function mergeWindows(windows: CaptionWindow[]): CaptionWindow[] {
   if (windows.length === 0) return [];
@@ -35,6 +34,43 @@ export function isRangeCovered(windows: CaptionWindow[], start: number, end: num
 
 export function computeTotalCoveredSeconds(windows: CaptionWindow[]): number {
   return windows.reduce((sum, w) => sum + Math.max(0, w.end - w.start), 0);
+}
+
+export function findNextUncoveredRange(
+  windows: CaptionWindow[],
+  fromSec: number,
+  totalDuration: number,
+  maxSpanSec: number,
+): { start: number; end: number; canSplit: boolean } | null {
+  const merged = mergeWindows(windows);
+  let cursor = Math.max(0, fromSec);
+
+  for (const w of merged) {
+    if (w.end <= cursor + 0.05) continue;
+    if (w.start <= cursor + 0.05) {
+      cursor = Math.max(cursor, w.end);
+      continue;
+    }
+    // Found an uncovered gap [cursor, w.start]
+    const rawEnd = Math.min(w.start, totalDuration);
+    const cappedEnd = Math.min(rawEnd, cursor + maxSpanSec);
+    return {
+      start: cursor,
+      end: cappedEnd,
+      canSplit: cappedEnd < rawEnd - 0.5,
+    };
+  }
+
+  if (cursor >= totalDuration - 0.05) {
+    return null;
+  }
+
+  const cappedEnd = Math.min(totalDuration, cursor + maxSpanSec);
+  return {
+    start: cursor,
+    end: cappedEnd,
+    canSplit: cappedEnd < totalDuration - 0.5,
+  };
 }
 
 export function isRecordComplete(record: CaptionRecord | undefined, knownDuration: number | null): boolean {

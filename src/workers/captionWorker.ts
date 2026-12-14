@@ -44,6 +44,7 @@ interface ProcessChunkMessage {
   modelPreset: WhisperModelPreset;
   chunkStartSec: number;
   chunkEndSec: number;
+  allowSmartSplit?: boolean;
   audio: Float32Array;
 }
 
@@ -387,6 +388,30 @@ self.addEventListener('message', (event: MessageEvent<WorkerInboundMessage>) => 
           return;
         }
 
+        const chunkDurSec = Math.max(
+          0,
+          Math.min(msg.chunkEndSec - msg.chunkStartSec, msg.audio.length / WHISPER_SAMPLE_RATE),
+        );
+
+        let spansToTranscribe = speechSpans;
+        let effectiveEndSec = msg.chunkEndSec;
+
+        // Smart VAD-guided split: avoid chopping a sentence that crosses the chunk boundary.
+        if (msg.allowSmartSplit && speechSpans.length > 0 && chunkDurSec >= 18) {
+          const lastSpan = speechSpans[speechSpans.length - 1];
+          const touchesBoundary = lastSpan.endSec >= chunkDurSec - 0.25;
+          if (touchesBoundary) {
+            if (lastSpan.startSec >= 14.0) {
+              // Natural pause exists before this trailing sentence: stop cleanly before it.
+              spansToTranscribe = speechSpans.slice(0, -1);
+              effectiveEndSec = msg.chunkStartSec + lastSpan.startSec;
+            } else {
+              // Continuous monologue across the tail: fall back to a 6s overlap boundary.
+              effectiveEndSec = Math.min(msg.chunkEndSec, msg.chunkStartSec + Math.max(14, chunkDurSec - 6));
+            }
+          }
+        }
+
         const segments: AsrSegment[] = [];
         const asrGenerationOptions = {
           return_timestamps: true as const,
@@ -397,7 +422,7 @@ self.addEventListener('message', (event: MessageEvent<WorkerInboundMessage>) => 
           ...(msg.modelPreset !== 'tiny.en' ? { num_beams: 2 } : {}),
         };
 
-        for (const span of speechSpans) {
+        for (const span of spansToTranscribe) {
           if (msg.generation < currentGeneration) {
             self.postMessage({ type: 'CHUNK_SKIPPED', jobId: msg.jobId });
             return;
@@ -413,7 +438,8 @@ self.addEventListener('message', (event: MessageEvent<WorkerInboundMessage>) => 
           const asrOutput = await transcriber(spanAudio, asrGenerationOptions);
 
           const spanAbsStart = msg.chunkStartSec + span.startSec;
-          const spanAbsEnd = Math.min(msg.chunkEndSec, msg.chunkStartSec + span.endSec);
+          const spanAbsEnd = Math.min(effectiveEndSec, msg.chunkStartSec + span.endSec);
+          if (spanAbsEnd <= spanAbsStart + 0.1) continue;
 
           const rawChunks =
             asrOutput.chunks && asrOutput.chunks.length > 0
@@ -427,14 +453,19 @@ self.addEventListener('message', (event: MessageEvent<WorkerInboundMessage>) => 
             spanAbsStart,
             spanAbsEnd,
           );
-          segments.push(...spanSegments);
+          for (const seg of spanSegments) {
+            const mid = (seg.start + seg.end) / 2;
+            if (mid <= effectiveEndSec + 0.05) {
+              segments.push(seg);
+            }
+          }
         }
 
         self.postMessage({
           type: 'ASR_RESULT',
           jobId: msg.jobId,
           generation: msg.generation,
-          window: { start: msg.chunkStartSec, end: msg.chunkEndSec },
+          window: { start: msg.chunkStartSec, end: effectiveEndSec },
           segments,
         });
       } catch (err) {

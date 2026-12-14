@@ -41,9 +41,14 @@ interface QueuedAsrChunkTask {
   modelPreset: WhisperModelPreset;
   chunkStartSec: number;
   chunkEndSec: number;
+  allowSmartSplit?: boolean;
   audio: Float32Array;
   signal?: AbortSignal;
-  resolve: (result: { segments: AsrSegment[]; backend: 'webgpu' | 'wasm' | null }) => void;
+  resolve: (result: {
+    segments: AsrSegment[];
+    effectiveEndSec: number;
+    backend: 'webgpu' | 'wasm' | null;
+  }) => void;
   reject: (err: Error) => void;
 }
 
@@ -188,7 +193,11 @@ class CaptionWorkerClient {
 
       if (task?.kind === 'chunk') {
         if (msg.type === 'ASR_RESULT') {
-          task.resolve({ segments: msg.segments ?? [], backend: this.backend });
+          task.resolve({
+            segments: msg.segments ?? [],
+            effectiveEndSec: msg.window?.end ?? task.chunkEndSec,
+            backend: this.backend,
+          });
         } else if (msg.type === 'CHUNK_SKIPPED') {
           task.reject(new DOMException('Aborted', 'AbortError'));
         } else {
@@ -299,6 +308,7 @@ class CaptionWorkerClient {
           modelPreset: next.modelPreset,
           chunkStartSec: next.chunkStartSec,
           chunkEndSec: next.chunkEndSec,
+          allowSmartSplit: next.allowSmartSplit,
           audio: next.audio,
         },
         [next.audio.buffer],
@@ -388,9 +398,14 @@ class CaptionWorkerClient {
     modelPreset: WhisperModelPreset;
     chunkStartSec: number;
     chunkEndSec: number;
+    allowSmartSplit?: boolean;
     audio: Float32Array;
     signal?: AbortSignal;
-  }): Promise<{ segments: AsrSegment[]; backend: 'webgpu' | 'wasm' | null }> {
+  }): Promise<{
+    segments: AsrSegment[];
+    effectiveEndSec: number;
+    backend: 'webgpu' | 'wasm' | null;
+  }> {
     if (options.signal?.aborted) {
       return Promise.reject(new DOMException('Aborted', 'AbortError'));
     }
@@ -402,6 +417,7 @@ class CaptionWorkerClient {
         modelPreset: options.modelPreset,
         chunkStartSec: options.chunkStartSec,
         chunkEndSec: options.chunkEndSec,
+        allowSmartSplit: options.allowSmartSplit,
         audio: options.audio,
         signal: options.signal,
         resolve,
