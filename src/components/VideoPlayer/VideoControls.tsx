@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { loadGeminiApiKey, saveGeminiApiKey } from '../../services/geminiTranslator';
 import type {
   CaptionBeamSize,
   CaptionDisplayMode,
@@ -99,7 +98,6 @@ export function VideoControls({
 }: VideoControlsProps) {
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [optionsView, setOptionsView] = useState<'main' | 'speed' | 'size' | 'captions'>('main');
-  const [geminiApiKey, setGeminiApiKey] = useState<string>(() => loadGeminiApiKey());
   const optionsContainerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -761,14 +759,14 @@ export function VideoControls({
                   </div>
 
                   <div>
-                    <p className="mb-1 text-[11px] text-neutral-400">Translator (VI)</p>
+                    <p className="mb-1 text-[11px] text-neutral-400">Translator (VI · Offline)</p>
                     <div className="grid grid-cols-2 gap-1 rounded-xl bg-base-950/70 p-1">
                       {(
                         [
                           { value: 'opus-mt', label: 'Fast (OPUS-MT)' },
                           { value: 'nllb-600m', label: 'Better (NLLB-200)' },
-                          { value: 'qwen-1.5b', label: 'Context (Qwen2.5)' },
-                          { value: 'gemini', label: 'Gemini API (Text)' },
+                          { value: 'qwen-0.5b', label: 'Context (Qwen 0.5B)' },
+                          { value: 'qwen-1.5b', label: 'Context+ (Qwen 1.5B)' },
                         ] as { value: TranslatorEngine; label: string }[]
                       ).map((opt) => {
                         const activeEngine = captionSettings.translatorEngine ?? 'opus-mt';
@@ -788,23 +786,6 @@ export function VideoControls({
                         );
                       })}
                     </div>
-
-                    {(captionSettings.translatorEngine ?? 'opus-mt') === 'gemini' && (
-                      <div className="mt-1.5">
-                        <input
-                          type="password"
-                          value={geminiApiKey}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            setGeminiApiKey(val);
-                            saveGeminiApiKey(val);
-                          }}
-                          placeholder="Paste Gemini API key (stored locally)"
-                          aria-label="Gemini API key"
-                          className="w-full rounded-lg border border-base-700 bg-base-950 px-2.5 py-1 text-[11px] text-neutral-100 placeholder-neutral-500 focus:border-neutral-400 focus:outline-none"
-                        />
-                      </div>
-                    )}
                   </div>
 
                   <div>

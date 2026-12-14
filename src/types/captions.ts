@@ -11,7 +11,7 @@ export type CaptionFontSize = 'sm' | 'md' | 'lg';
 
 export type CaptionBeamSize = 1 | 2 | 4;
 
-export type TranslatorEngine = 'opus-mt' | 'nllb-600m' | 'qwen-1.5b' | 'gemini';
+export type TranslatorEngine = 'opus-mt' | 'nllb-600m' | 'qwen-0.5b' | 'qwen-1.5b';
 
 export interface CaptionSettings {
   enabled: boolean;

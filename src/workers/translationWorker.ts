@@ -10,24 +10,23 @@ import type { CaptionModelProgress, TranslatorEngine } from '../types/captions';
 
 env.allowLocalModels = false;
 
-type OfflineTranslatorEngine = Exclude<TranslatorEngine, 'gemini'>;
-
-const MODEL_IDS: Record<OfflineTranslatorEngine, string> = {
+const MODEL_IDS: Record<TranslatorEngine, string> = {
   'opus-mt': 'Xenova/opus-mt-en-vi',
   'nllb-600m': 'Xenova/nllb-200-distilled-600M',
+  'qwen-0.5b': 'onnx-community/Qwen2.5-0.5B-Instruct',
   'qwen-1.5b': 'onnx-community/Qwen2.5-1.5B-Instruct',
 };
 
 interface InitMessage {
   type: 'INIT';
-  engine?: OfflineTranslatorEngine;
+  engine?: TranslatorEngine;
 }
 
 interface TranslateMessage {
   type: 'TRANSLATE';
   jobId: number;
   generation: number;
-  engine?: OfflineTranslatorEngine;
+  engine?: TranslatorEngine;
   texts: string[];
   contextBefore?: string[];
 }
@@ -40,7 +39,7 @@ interface CancelMessage {
 type TranslationInboundMessage = InitMessage | TranslateMessage | CancelMessage;
 
 let currentGeneration = 0;
-let activeEngine: OfflineTranslatorEngine | null = null;
+let activeEngine: TranslatorEngine | null = null;
 let translationPipePromise: Promise<TranslationPipeline> | null = null;
 let llmPipePromise: Promise<TextGenerationPipeline> | null = null;
 let opusFallbackPromise: Promise<TranslationPipeline> | null = null;
@@ -191,14 +190,14 @@ async function getTranslationPipeline(engine: 'opus-mt' | 'nllb-600m'): Promise<
   return translationPipePromise;
 }
 
-async function getLlmPipeline(): Promise<TextGenerationPipeline> {
-  if (llmPipePromise && activeEngine === 'qwen-1.5b') {
+async function getLlmPipeline(engine: 'qwen-0.5b' | 'qwen-1.5b'): Promise<TextGenerationPipeline> {
+  if (llmPipePromise && activeEngine === engine) {
     return llmPipePromise;
   }
 
   await disposeActivePipelines();
-  activeEngine = 'qwen-1.5b';
-  const modelId = MODEL_IDS['qwen-1.5b'];
+  activeEngine = engine;
+  const modelId = MODEL_IDS[engine];
   const progressCallback = createProgressTracker();
 
   llmPipePromise = (async () => {
@@ -360,10 +359,11 @@ function parseNumberedTranslations(rawResponse: string, expectedCount: number): 
 }
 
 async function translateWithContextLlm(
+  engine: 'qwen-0.5b' | 'qwen-1.5b',
   texts: string[],
   contextBefore: string[],
 ): Promise<string[]> {
-  const generator = await getLlmPipeline();
+  const generator = await getLlmPipeline(engine);
 
   // Process up to 6 cues per prompt so Qwen stays fast and never loses numbering.
   const BATCH_SIZE = 6;
@@ -454,8 +454,8 @@ self.addEventListener('message', (event: MessageEvent<TranslationInboundMessage>
     const engine = msg.engine ?? 'opus-mt';
     workChain = workChain.then(async () => {
       try {
-        if (engine === 'qwen-1.5b') {
-          await getLlmPipeline();
+        if (engine === 'qwen-0.5b' || engine === 'qwen-1.5b') {
+          await getLlmPipeline(engine);
         } else {
           await getTranslationPipeline(engine);
         }
@@ -489,8 +489,8 @@ self.addEventListener('message', (event: MessageEvent<TranslationInboundMessage>
         }
 
         const translations =
-          engine === 'qwen-1.5b'
-            ? await translateWithContextLlm(msg.texts, msg.contextBefore ?? [])
+          engine === 'qwen-0.5b' || engine === 'qwen-1.5b'
+            ? await translateWithContextLlm(engine, msg.texts, msg.contextBefore ?? [])
             : await translateWithSentenceModel(engine, msg.texts);
 
         self.postMessage({ type: 'TRANSLATOR_READY', engine });

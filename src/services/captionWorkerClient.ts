@@ -7,9 +7,6 @@ import type {
   WhisperModelPreset,
 } from '../types/captions';
 import type { AsrSegment } from '../workers/captionWorker';
-import { translateWithGemini } from './geminiTranslator';
-
-type OfflineTranslatorEngine = Exclude<TranslatorEngine, 'gemini'>;
 
 export type WorkerPriority = 'high' | 'low';
 
@@ -63,7 +60,7 @@ type QueuedAsrTask = QueuedAsrInitTask | QueuedAsrChunkTask;
 interface QueuedTranslatorInitTask {
   kind: 'init';
   priority: WorkerPriority;
-  engine: OfflineTranslatorEngine;
+  engine: TranslatorEngine;
   resolve: () => void;
   reject: (err: Error) => void;
 }
@@ -71,7 +68,7 @@ interface QueuedTranslatorInitTask {
 interface QueuedTranslateTask {
   kind: 'translate';
   priority: WorkerPriority;
-  engine: OfflineTranslatorEngine;
+  engine: TranslatorEngine;
   texts: string[];
   contextBefore?: string[];
   signal?: AbortSignal;
@@ -111,7 +108,7 @@ class CaptionWorkerClient {
   private translatorGeneration = 1;
 
   private loadedPreset: WhisperModelPreset | null = null;
-  private loadedTranslatorEngine: OfflineTranslatorEngine | null = null;
+  private loadedTranslatorEngine: TranslatorEngine | null = null;
   private asrReady = false;
   private translatorReady = false;
   private backend: 'webgpu' | 'wasm' | null = null;
@@ -375,8 +372,7 @@ class CaptionWorkerClient {
     translatorEngine: TranslatorEngine = 'opus-mt',
   ): boolean {
     const translatorOk =
-      translatorEngine === 'gemini' ||
-      (this.translatorReady && this.loadedTranslatorEngine === translatorEngine);
+      this.translatorReady && this.loadedTranslatorEngine === translatorEngine;
     return this.asrReady && translatorOk && this.loadedPreset === modelPreset;
   }
 
@@ -404,8 +400,7 @@ class CaptionWorkerClient {
           });
 
     const translatorInitPromise =
-      translatorEngine === 'gemini' ||
-      (this.translatorReady && this.loadedTranslatorEngine === translatorEngine)
+      this.translatorReady && this.loadedTranslatorEngine === translatorEngine
         ? Promise.resolve()
         : new Promise<void>((resolve, reject) => {
             insertByPriority(this.translatorQueue, {
@@ -476,26 +471,19 @@ class CaptionWorkerClient {
     const engine = options.translatorEngine ?? 'opus-mt';
     const texts = options.segments.map((s) => s.en);
 
-    const translations =
-      engine === 'gemini'
-        ? await translateWithGemini({
-            texts,
-            contextBefore: options.contextBefore,
-            signal: options.signal,
-          })
-        : await new Promise<string[]>((resolve, reject) => {
-            insertByPriority(this.translatorQueue, {
-              kind: 'translate',
-              priority: options.priority,
-              engine,
-              texts,
-              contextBefore: options.contextBefore,
-              signal: options.signal,
-              resolve,
-              reject,
-            });
-            this.pumpTranslatorQueue();
-          });
+    const translations = await new Promise<string[]>((resolve, reject) => {
+      insertByPriority(this.translatorQueue, {
+        kind: 'translate',
+        priority: options.priority,
+        engine,
+        texts,
+        contextBefore: options.contextBefore,
+        signal: options.signal,
+        resolve,
+        reject,
+      });
+      this.pumpTranslatorQueue();
+    });
 
     return options.segments.map((seg, idx) => ({
       id: `${options.chunkStartSec.toFixed(2)}-${idx}-${seg.start.toFixed(2)}`,

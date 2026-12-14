@@ -455,7 +455,7 @@ export function useLiveCaptions({
     const activeTranslator = settingsRef.current.translatorEngine ?? 'opus-mt';
 
     try {
-      const BATCH_SIZE = activeTranslator === 'gemini' ? 20 : 12;
+      const BATCH_SIZE = 12;
       const updatedCues = [...existingCues];
 
       for (let i = 0; i < updatedCues.length; i += BATCH_SIZE) {

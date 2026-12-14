@@ -74,8 +74,8 @@ function loadCaptionSettings(): CaptionSettings {
         translatorEngine:
           parsed.translatorEngine === 'opus-mt' ||
           parsed.translatorEngine === 'nllb-600m' ||
-          parsed.translatorEngine === 'qwen-1.5b' ||
-          parsed.translatorEngine === 'gemini'
+          parsed.translatorEngine === 'qwen-0.5b' ||
+          parsed.translatorEngine === 'qwen-1.5b'
             ? parsed.translatorEngine
             : DEFAULT_CAPTION_SETTINGS.translatorEngine,
       };
