@@ -693,18 +693,19 @@ export function VideoControls({
 
                   <div>
                     <p className="mb-1 text-[11px] text-neutral-400">Whisper Model</p>
-                    <div className="grid grid-cols-2 gap-1 rounded-xl bg-base-950/70 p-1">
+                    <div className="grid grid-cols-3 gap-1 rounded-xl bg-base-950/70 p-1">
                       {(
                         [
                           { value: 'tiny.en', label: 'Fast (tiny)' },
-                          { value: 'base.en', label: 'Accurate (base)' },
+                          { value: 'base.en', label: 'Balanced (base)' },
+                          { value: 'small.en', label: 'Best (small)' },
                         ] as { value: WhisperModelPreset; label: string }[]
                       ).map((opt) => (
                         <button
                           key={opt.value}
                           type="button"
                           onClick={() => onUpdateCaptionSettings({ modelPreset: opt.value })}
-                          className={`rounded-lg px-2 py-1 text-[11px] font-medium transition ${
+                          className={`rounded-lg px-1.5 py-1 text-[10px] font-medium transition ${
                             captionSettings.modelPreset === opt.value
                               ? 'bg-neutral-100 text-neutral-900'
                               : 'text-neutral-300 hover:text-white'

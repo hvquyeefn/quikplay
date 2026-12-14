@@ -14,8 +14,8 @@ import type {
 } from '../types/captions';
 import type { LibraryVideo } from '../types/video';
 import {
-  CAPTION_CHUNK_DURATION_SEC,
-  CAPTION_CHUNK_STEP_SEC,
+  PRELOAD_CHUNK_DURATION_SEC,
+  PRELOAD_CHUNK_STEP_SEC,
   computeTotalCoveredSeconds,
   isRangeCovered,
   isRecordComplete,
@@ -249,12 +249,12 @@ export function useFolderCaptionPreloader({
             ? [...matchingExisting.processedWindows]
             : [];
 
-          for (let start = 0; start < totalDuration - 0.05; start += CAPTION_CHUNK_STEP_SEC) {
+          for (let start = 0; start < totalDuration - 0.05; start += PRELOAD_CHUNK_STEP_SEC) {
             if (itemController.signal.aborted || !isQueueRunningRef.current) {
               throw new DOMException('Aborted', 'AbortError');
             }
 
-            const acceptEnd = Math.min(totalDuration, start + CAPTION_CHUNK_STEP_SEC);
+            const acceptEnd = Math.min(totalDuration, start + PRELOAD_CHUNK_STEP_SEC);
             const pct = Math.min(100, Math.round((acceptEnd / totalDuration) * 100));
 
             if (isRangeCovered(windows, start, acceptEnd)) {
@@ -266,7 +266,7 @@ export function useFolderCaptionPreloader({
               continue;
             }
 
-            const chunkEnd = Math.min(totalDuration, start + CAPTION_CHUNK_DURATION_SEC);
+            const chunkEnd = Math.min(totalDuration, start + PRELOAD_CHUNK_DURATION_SEC);
             const extracted = await extractor.extractChunk(start, chunkEnd);
             if (itemController.signal.aborted || !isQueueRunningRef.current) {
               throw new DOMException('Aborted', 'AbortError');

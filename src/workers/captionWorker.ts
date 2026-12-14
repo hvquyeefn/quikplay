@@ -1,7 +1,11 @@
 import {
+  AutoModel,
+  Tensor,
   env,
   pipeline,
   type AutomaticSpeechRecognitionPipeline,
+  type PreTrainedModel,
+  type PretrainedConfig,
   type ProgressInfo,
   type TranslationPipeline,
 } from '@huggingface/transformers';
@@ -12,9 +16,17 @@ env.allowLocalModels = false;
 const WHISPER_MODEL_IDS: Record<WhisperModelPreset, string> = {
   'tiny.en': 'onnx-community/whisper-tiny.en',
   'base.en': 'onnx-community/whisper-base.en',
+  'small.en': 'onnx-community/whisper-small.en',
 };
 
 const TRANSLATOR_MODEL_ID = 'Xenova/opus-mt-en-vi';
+const VAD_MODEL_ID = 'onnx-community/silero-vad';
+const WHISPER_SAMPLE_RATE = 16000;
+const VAD_FRAME_SAMPLES = 512;
+const VAD_SPEECH_THRESHOLD = 0.38;
+const VAD_MIN_SPEECH_SEC = 0.45;
+const VAD_PAD_SEC = 0.28;
+const VAD_MERGE_GAP_SEC = 0.45;
 
 interface InitMessage {
   type: 'INIT';
@@ -42,6 +54,7 @@ let currentGeneration = 0;
 let activeAsrPreset: WhisperModelPreset | null = null;
 let asrPipelinePromise: Promise<AutomaticSpeechRecognitionPipeline> | null = null;
 let translatorPipelinePromise: Promise<TranslationPipeline> | null = null;
+let vadModelPromise: Promise<PreTrainedModel | null> | null = null;
 let activeAsrBackend: 'webgpu' | 'wasm' = 'wasm';
 
 function createProgressTracker(stage: 'asr' | 'translator') {
@@ -122,19 +135,25 @@ async function getAsrPipeline(
   asrPipelinePromise = (async () => {
     const webgpuAvailable = await detectWebGpu();
     if (webgpuAvailable) {
-      try {
-        const pipe = await pipeline('automatic-speech-recognition', modelId, {
-          device: 'webgpu',
-          dtype: {
-            encoder_model: 'fp32',
-            decoder_model_merged: 'q4',
-          },
-          progress_callback: progressCallback,
-        });
-        activeAsrBackend = 'webgpu';
-        return pipe;
-      } catch {
-        // Fallback cleanly to WASM if WebGPU initialization fails on this device.
+      const preferredDecoderDtype = preset === 'tiny.en' ? 'q4' : 'q8';
+      const dtypeCandidates =
+        preferredDecoderDtype === 'q8' ? (['q8', 'q4'] as const) : (['q4'] as const);
+
+      for (const decoderDtype of dtypeCandidates) {
+        try {
+          const pipe = await pipeline('automatic-speech-recognition', modelId, {
+            device: 'webgpu',
+            dtype: {
+              encoder_model: 'fp32',
+              decoder_model_merged: decoderDtype,
+            },
+            progress_callback: progressCallback,
+          });
+          activeAsrBackend = 'webgpu';
+          return pipe;
+        } catch {
+          // Try next precision or fall back to WASM.
+        }
       }
     }
 
@@ -182,6 +201,97 @@ async function getTranslatorPipeline(): Promise<TranslationPipeline> {
   return translatorPipelinePromise;
 }
 
+async function getVadModel(): Promise<PreTrainedModel | null> {
+  if (vadModelPromise) {
+    return vadModelPromise;
+  }
+
+  vadModelPromise = AutoModel.from_pretrained(VAD_MODEL_ID, {
+    config: { model_type: 'custom' } as unknown as PretrainedConfig,
+    device: 'wasm',
+    dtype: 'fp32',
+  }).catch(() => {
+    // Non-fatal: if VAD cannot be loaded, fall back to transcribing the full chunk.
+    return null;
+  });
+
+  return vadModelPromise;
+}
+
+interface SpeechSpan {
+  startSec: number;
+  endSec: number;
+}
+
+async function detectSpeechSpans(audio: Float32Array): Promise<SpeechSpan[]> {
+  const durationSec = audio.length / WHISPER_SAMPLE_RATE;
+  if (durationSec < VAD_MIN_SPEECH_SEC) return [];
+
+  const vadModel = await getVadModel();
+  if (!vadModel) {
+    return [{ startSec: 0, endSec: durationSec }];
+  }
+
+  try {
+    let state = new Tensor('float32', new Float32Array(2 * 1 * 128), [2, 1, 128]);
+    const sr = new Tensor('int64', BigInt64Array.from([BigInt(WHISPER_SAMPLE_RATE)]), [1]);
+    const frameDurationSec = VAD_FRAME_SAMPLES / WHISPER_SAMPLE_RATE;
+
+    const rawActive: SpeechSpan[] = [];
+    let currentStart: number | null = null;
+
+    for (let offset = 0; offset < audio.length; offset += VAD_FRAME_SAMPLES) {
+      const frame = new Float32Array(VAD_FRAME_SAMPLES);
+      const slice = audio.subarray(offset, Math.min(audio.length, offset + VAD_FRAME_SAMPLES));
+      frame.set(slice);
+
+      const input = new Tensor('float32', frame, [1, VAD_FRAME_SAMPLES]);
+      const outputs = (await (vadModel as unknown as (inputs: Record<string, Tensor>) => Promise<Record<string, Tensor>>)(
+        { input, state, sr },
+      )) as Record<string, Tensor>;
+
+      const prob = Number(outputs.output?.data?.[0] ?? 0);
+      state = outputs.stateN ?? outputs.state ?? state;
+
+      const tStart = offset / WHISPER_SAMPLE_RATE;
+      const tEnd = Math.min(durationSec, tStart + frameDurationSec);
+
+      if (prob >= VAD_SPEECH_THRESHOLD) {
+        if (currentStart === null) {
+          currentStart = tStart;
+        }
+      } else if (currentStart !== null) {
+        rawActive.push({ startSec: currentStart, endSec: tStart });
+        currentStart = null;
+      }
+
+      if (offset + VAD_FRAME_SAMPLES >= audio.length && currentStart !== null) {
+        rawActive.push({ startSec: currentStart, endSec: tEnd });
+        currentStart = null;
+      }
+    }
+
+    if (rawActive.length === 0) return [];
+
+    // Pad and merge nearby speech spans so natural pauses aren't chopped.
+    const merged: SpeechSpan[] = [];
+    for (const span of rawActive) {
+      const paddedStart = Math.max(0, span.startSec - VAD_PAD_SEC);
+      const paddedEnd = Math.min(durationSec, span.endSec + VAD_PAD_SEC);
+      const prev = merged[merged.length - 1];
+      if (prev && paddedStart <= prev.endSec + VAD_MERGE_GAP_SEC) {
+        prev.endSec = Math.max(prev.endSec, paddedEnd);
+      } else {
+        merged.push({ startSec: paddedStart, endSec: paddedEnd });
+      }
+    }
+
+    return merged.filter((s) => s.endSec - s.startSec >= VAD_MIN_SPEECH_SEC);
+  } catch {
+    return [{ startSec: 0, endSec: durationSec }];
+  }
+}
+
 const HALLUCINATION_PATTERNS = [
   /^\[.*\]$/,
   /^\(.*\)$/,
@@ -190,16 +300,42 @@ const HALLUCINATION_PATTERNS = [
   /^subtitles by/i,
   /^you$/i,
   /^bye[.!]*$/i,
-  /^[.\s,!?-]+$/,
+  /^(ah+|oh+|uh+|um+|hm+|mm+|mhm+)[.!?]*$/i,
+  /^(to|a|an|the|and|or|in|on|of|is|it)[.!?]*$/i,
+  /^[.\s,!?♪♫-]+$/,
 ];
 
+function hasExcessiveRepetition(text: string): boolean {
+  // Detect repeated short substrings or 4+ identical consecutive words.
+  if (/\b(\w+)(?:\s+\1\b){3,}/i.test(text)) return true;
+  if (/([^\s]{2,12})(?:\s*\1){3,}/i.test(text)) return true;
+  return false;
+}
+
 function cleanTranscriptText(raw: string): string {
-  const withoutTags = raw.replace(/\[[^\]]*\]|\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim();
+  const withoutTags = raw
+    .replace(/\[[^\]]*\]|\([^)]*\)|[♪♫🎵]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
   if (!withoutTags) return '';
+  if (hasExcessiveRepetition(withoutTags)) return '';
   for (const pattern of HALLUCINATION_PATTERNS) {
     if (pattern.test(withoutTags)) return '';
   }
   return withoutTags;
+}
+
+function cleanTranslatedText(raw: string, fallbackEn: string): string {
+  const cleaned = raw
+    .replace(/[♪♫🎵]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/^[.\-–—\s]+/, '')
+    .trim();
+  if (!cleaned) return fallbackEn;
+  if (hasExcessiveRepetition(cleaned)) return fallbackEn;
+  // Remove trailing stuttering punctuation loops like "nhé. nhé nhé".
+  const deduped = cleaned.replace(/(\b[\p{L}\p{N}]+\b[.,!?]*)(?:\s+\1){2,}/giu, '$1').trim();
+  return deduped || fallbackEn;
 }
 
 interface RawSegment {
@@ -214,11 +350,11 @@ interface RawSegment {
  */
 function mergeWhisperChunks(
   chunks: Array<{ timestamp: [number, number | null]; text: string }>,
-  chunkStartSec: number,
-  chunkEndSec: number,
+  spanOffsetSec: number,
+  spanEndSec: number,
 ): RawSegment[] {
   const segments: RawSegment[] = [];
-  const maxDuration = Math.max(0.5, chunkEndSec - chunkStartSec);
+  const maxDuration = Math.max(0.5, spanEndSec - spanOffsetSec);
 
   for (const ch of chunks) {
     const text = cleanTranscriptText(ch.text);
@@ -231,8 +367,8 @@ function mergeWhisperChunks(
         ? Math.min(maxDuration, Math.max(relStart + 0.35, relEndRaw))
         : maxDuration;
 
-    const absStart = chunkStartSec + relStart;
-    const absEnd = Math.min(chunkEndSec, chunkStartSec + relEnd);
+    const absStart = spanOffsetSec + relStart;
+    const absEnd = Math.min(spanEndSec, spanOffsetSec + relEnd);
 
     const prev = segments[segments.length - 1];
     const prevEndsSentence = prev ? /[.!?…]$/.test(prev.en) : true;
@@ -243,9 +379,9 @@ function mergeWhisperChunks(
     if (
       prev &&
       !prevEndsSentence &&
-      gap < 0.45 &&
-      combinedLen <= 95 &&
-      combinedDur <= 5.5
+      gap < 0.55 &&
+      combinedLen <= 110 &&
+      combinedDur <= 6.0
     ) {
       prev.en = `${prev.en} ${text}`;
       prev.end = Math.max(prev.end, absEnd);
@@ -258,7 +394,7 @@ function mergeWhisperChunks(
 }
 
 async function ensureModelsReady(preset: WhisperModelPreset) {
-  await Promise.all([getAsrPipeline(preset), getTranslatorPipeline()]);
+  await Promise.all([getAsrPipeline(preset), getTranslatorPipeline(), getVadModel()]);
   self.postMessage({ type: 'MODELS_READY', backend: activeAsrBackend });
 }
 
@@ -307,41 +443,70 @@ self.addEventListener('message', (event: MessageEvent<WorkerInboundMessage>) => 
 
         self.postMessage({ type: 'MODELS_READY', backend: activeAsrBackend });
 
-        const asrOutput = await transcriber(msg.audio, {
-          return_timestamps: true,
-          chunk_length_s: 30,
-          stride_length_s: 5,
-        });
-
+        const speechSpans = await detectSpeechSpans(msg.audio);
         if (msg.generation < currentGeneration) {
           self.postMessage({ type: 'CHUNK_SKIPPED', jobId: msg.jobId });
           return;
         }
 
-        const rawChunks =
-          asrOutput.chunks && asrOutput.chunks.length > 0
-            ? asrOutput.chunks
-            : asrOutput.text
-              ? [{ timestamp: [0, msg.chunkEndSec - msg.chunkStartSec] as [number, number], text: asrOutput.text }]
-              : [];
+        const segments: RawSegment[] = [];
+        const asrGenerationOptions = {
+          return_timestamps: true as const,
+          chunk_length_s: 30,
+          stride_length_s: 5,
+          no_repeat_ngram_size: 3,
+          repetition_penalty: 1.15,
+          ...(msg.modelPreset !== 'tiny.en' ? { num_beams: 2 } : {}),
+        };
 
-        const segments = mergeWhisperChunks(
-          rawChunks as Array<{ timestamp: [number, number | null]; text: string }>,
-          msg.chunkStartSec,
-          msg.chunkEndSec,
-        );
+        for (const span of speechSpans) {
+          if (msg.generation < currentGeneration) {
+            self.postMessage({ type: 'CHUNK_SKIPPED', jobId: msg.jobId });
+            return;
+          }
+
+          const startSample = Math.max(0, Math.floor(span.startSec * WHISPER_SAMPLE_RATE));
+          const endSample = Math.min(msg.audio.length, Math.ceil(span.endSec * WHISPER_SAMPLE_RATE));
+          if (endSample - startSample < WHISPER_SAMPLE_RATE * VAD_MIN_SPEECH_SEC) {
+            continue;
+          }
+
+          const spanAudio = msg.audio.subarray(startSample, endSample);
+          const asrOutput = await transcriber(spanAudio, asrGenerationOptions);
+
+          const spanAbsStart = msg.chunkStartSec + span.startSec;
+          const spanAbsEnd = Math.min(msg.chunkEndSec, msg.chunkStartSec + span.endSec);
+
+          const rawChunks =
+            asrOutput.chunks && asrOutput.chunks.length > 0
+              ? asrOutput.chunks
+              : asrOutput.text
+                ? [{ timestamp: [0, spanAbsEnd - spanAbsStart] as [number, number], text: asrOutput.text }]
+                : [];
+
+          const spanSegments = mergeWhisperChunks(
+            rawChunks as Array<{ timestamp: [number, number | null]; text: string }>,
+            spanAbsStart,
+            spanAbsEnd,
+          );
+          segments.push(...spanSegments);
+        }
 
         let cues: CaptionCue[] = [];
         if (segments.length > 0) {
           const englishTexts = segments.map((s) => s.en);
-          const translations = await translator(englishTexts);
+          const translations = await translator(englishTexts, {
+            no_repeat_ngram_size: 3,
+            repetition_penalty: 1.25,
+            max_new_tokens: 96,
+          });
 
           cues = segments.map((seg, idx) => ({
             id: `${msg.chunkStartSec.toFixed(2)}-${idx}-${seg.start.toFixed(2)}`,
             start: seg.start,
             end: seg.end,
             en: seg.en,
-            vi: translations[idx]?.translation_text?.trim() || seg.en,
+            vi: cleanTranslatedText(translations[idx]?.translation_text ?? '', seg.en),
           }));
         }
 

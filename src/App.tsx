@@ -54,7 +54,9 @@ function loadCaptionSettings(): CaptionSettings {
             ? parsed.displayMode
             : DEFAULT_CAPTION_SETTINGS.displayMode,
         modelPreset:
-          parsed.modelPreset === 'tiny.en' || parsed.modelPreset === 'base.en'
+          parsed.modelPreset === 'tiny.en' ||
+          parsed.modelPreset === 'base.en' ||
+          parsed.modelPreset === 'small.en'
             ? parsed.modelPreset
             : DEFAULT_CAPTION_SETTINGS.modelPreset,
         fontSize:

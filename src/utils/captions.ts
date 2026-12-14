@@ -3,6 +3,9 @@ import type { CaptionCue, CaptionDisplayMode, CaptionRecord, CaptionWindow } fro
 export const CAPTION_CHUNK_STEP_SEC = 10;
 export const CAPTION_CHUNK_DURATION_SEC = 12;
 
+export const PRELOAD_CHUNK_STEP_SEC = 24;
+export const PRELOAD_CHUNK_DURATION_SEC = 28;
+
 export function mergeWindows(windows: CaptionWindow[]): CaptionWindow[] {
   if (windows.length === 0) return [];
   const sorted = [...windows]

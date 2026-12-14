@@ -1,6 +1,6 @@
 export type CaptionDisplayMode = 'vi' | 'bilingual' | 'en';
 
-export type WhisperModelPreset = 'tiny.en' | 'base.en';
+export type WhisperModelPreset = 'tiny.en' | 'base.en' | 'small.en';
 
 export type CaptionFontSize = 'sm' | 'md' | 'lg';
 
