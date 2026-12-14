@@ -13,6 +13,8 @@ interface VideoGridProps {
   onRequestDelete: (video: LibraryVideo) => void;
   onEnqueueCaptions: (video: LibraryVideo, options?: { moveToFront?: boolean }) => void;
   onRemoveFromQueue: (videoId: string) => void;
+  onResetCaptions: (video: LibraryVideo) => void;
+  onDeleteCaptions: (videoId: string) => void;
 }
 
 export function VideoGrid({
@@ -26,6 +28,8 @@ export function VideoGrid({
   onRequestDelete,
   onEnqueueCaptions,
   onRemoveFromQueue,
+  onResetCaptions,
+  onDeleteCaptions,
 }: VideoGridProps) {
   return (
     <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
@@ -42,6 +46,8 @@ export function VideoGrid({
           onRequestDelete={onRequestDelete}
           onEnqueueCaptions={onEnqueueCaptions}
           onRemoveFromQueue={onRemoveFromQueue}
+          onResetCaptions={onResetCaptions}
+          onDeleteCaptions={onDeleteCaptions}
         />
       ))}
     </div>

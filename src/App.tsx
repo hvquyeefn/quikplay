@@ -363,6 +363,26 @@ export default function App() {
     onDurationKnown: handleDurationKnown,
   });
 
+  const handleDeleteCaptionsForVideo = useCallback(
+    async (videoId: string) => {
+      if (activeVideo?.id === videoId && captionSettings.enabled) {
+        setCaptionSettings((prev) => ({ ...prev, enabled: false }));
+      }
+      await captionPreloader.deleteCaptionsForVideo(videoId);
+    },
+    [activeVideo?.id, captionPreloader, captionSettings.enabled],
+  );
+
+  const handleResetCaptionsForVideo = useCallback(
+    async (video: LibraryVideo) => {
+      const isLiveActiveOnVideo = activeVideo?.id === video.id && captionSettings.enabled;
+      await captionPreloader.resetCaptionsForVideo(video, {
+        enqueue: !isLiveActiveOnVideo,
+      });
+    },
+    [activeVideo?.id, captionPreloader, captionSettings.enabled],
+  );
+
   const handleResetProgress = useCallback(
     async (videoId: string) => {
       const updated = await library.resetVideoProgress(videoId);
@@ -582,6 +602,7 @@ export default function App() {
                   onDurationKnown={handleDurationKnown}
                   onToggleCaptions={handleToggleCaptions}
                   onUpdateCaptionSettings={handleUpdateCaptionSettings}
+                  onRemoveFromSubQueue={captionPreloader.removeFromQueue}
                 />
               </section>
 
@@ -697,6 +718,12 @@ export default function App() {
                         onRequestDelete={handleRequestDelete}
                         onEnqueueCaptions={captionPreloader.enqueueVideo}
                         onRemoveFromQueue={captionPreloader.removeFromQueue}
+                        onResetCaptions={(v) => {
+                          void handleResetCaptionsForVideo(v);
+                        }}
+                        onDeleteCaptions={(videoId) => {
+                          void handleDeleteCaptionsForVideo(videoId);
+                        }}
                       />
                     </div>
                   ) : library.subfolders.length === 0 ? (

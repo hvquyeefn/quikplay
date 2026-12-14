@@ -21,6 +21,8 @@ interface VideoCardProps {
   onRequestDelete: (video: LibraryVideo) => void;
   onEnqueueCaptions: (video: LibraryVideo, options?: { moveToFront?: boolean }) => void;
   onRemoveFromQueue: (videoId: string) => void;
+  onResetCaptions: (video: LibraryVideo) => void;
+  onDeleteCaptions: (videoId: string) => void;
 }
 
 export function VideoCard({
@@ -34,10 +36,15 @@ export function VideoCard({
   onRequestDelete,
   onEnqueueCaptions,
   onRemoveFromQueue,
+  onResetCaptions,
+  onDeleteCaptions,
 }: VideoCardProps) {
   const isPreloadingCaptions = queueEntry?.status === 'processing';
   const isQueued = queueEntry?.status === 'waiting';
   const preloadingPct = queueEntry?.progressPct ?? 0;
+  const hasCachedCaptions = Boolean(
+    captionSummary && (captionSummary.cuesCount > 0 || captionSummary.processedSeconds > 0),
+  );
   const [menuOpen, setMenuOpen] = useState(false);
   const menuContainerRef = useRef<HTMLDivElement>(null);
 
@@ -420,6 +427,35 @@ export function VideoCard({
                       <span>Add to sub queue</span>
                     </button>
                   )}
+                </>
+              )}
+
+              {hasCachedCaptions && (
+                <>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onResetCaptions(video);
+                    }}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-amber-200 transition hover:bg-base-800"
+                  >
+                    <span aria-hidden="true">↺</span>
+                    <span>Reset sub</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onDeleteCaptions(video.id);
+                    }}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-red-300 transition hover:bg-red-500/10"
+                  >
+                    <span aria-hidden="true">✕</span>
+                    <span>Delete sub</span>
+                  </button>
                 </>
               )}
 

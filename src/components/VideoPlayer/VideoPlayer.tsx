@@ -37,6 +37,7 @@ interface VideoPlayerProps {
   onDurationKnown: (videoId: string, duration: number) => void;
   onToggleCaptions: () => void;
   onUpdateCaptionSettings: (patch: Partial<CaptionSettings>) => void;
+  onRemoveFromSubQueue?: (videoId: string) => void;
 }
 
 export function VideoPlayer({
@@ -51,6 +52,7 @@ export function VideoPlayer({
   onDurationKnown,
   onToggleCaptions,
   onUpdateCaptionSettings,
+  onRemoveFromSubQueue,
 }: VideoPlayerProps) {
   const {
     videoRef,
@@ -717,8 +719,19 @@ export function VideoPlayer({
                   }
                   onToggleCaptions={onToggleCaptions}
                   onUpdateCaptionSettings={onUpdateCaptionSettings}
-                  onClearCaptions={() => {
-                    void captions.clearVideoCaptions();
+                  onResetCaptions={() => {
+                    onRemoveFromSubQueue?.(video.id);
+                    void captions.resetVideoCaptions();
+                    if (!captionSettings.enabled) {
+                      onUpdateCaptionSettings({ enabled: true });
+                    }
+                  }}
+                  onDeleteCaptions={() => {
+                    onRemoveFromSubQueue?.(video.id);
+                    void captions.deleteVideoCaptions();
+                    if (captionSettings.enabled) {
+                      onUpdateCaptionSettings({ enabled: false });
+                    }
                   }}
                   onExportCaptionsSrt={captions.exportSrt}
                 />

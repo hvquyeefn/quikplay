@@ -43,7 +43,8 @@ interface VideoControlsProps {
   onSizeChange: (preset: PlayerSizePreset) => void;
   onToggleCaptions: () => void;
   onUpdateCaptionSettings: (patch: Partial<CaptionSettings>) => void;
-  onClearCaptions: () => void;
+  onResetCaptions: () => void;
+  onDeleteCaptions: () => void;
   onExportCaptionsSrt: () => void;
 }
 
@@ -85,7 +86,8 @@ export function VideoControls({
   onSizeChange,
   onToggleCaptions,
   onUpdateCaptionSettings,
-  onClearCaptions,
+  onResetCaptions,
+  onDeleteCaptions,
   onExportCaptionsSrt,
 }: VideoControlsProps) {
   const [optionsOpen, setOptionsOpen] = useState(false);
@@ -749,6 +751,7 @@ export function VideoControls({
                         type="button"
                         disabled={captionCuesCount === 0}
                         onClick={onExportCaptionsSrt}
+                        title="Export subtitles as .SRT"
                         className="rounded-md border border-base-700 px-2 py-0.5 text-neutral-200 transition hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-40"
                       >
                         .SRT
@@ -756,10 +759,20 @@ export function VideoControls({
                       <button
                         type="button"
                         disabled={captionCuesCount === 0 && captionProcessedSeconds === 0}
-                        onClick={onClearCaptions}
-                        className="rounded-md border border-base-700 px-2 py-0.5 text-neutral-300 transition hover:bg-red-500/20 hover:text-red-200 disabled:cursor-not-allowed disabled:opacity-40"
+                        onClick={onResetCaptions}
+                        title="Delete cached sub and regenerate from scratch"
+                        className="rounded-md border border-base-700 px-2 py-0.5 text-amber-200 transition hover:bg-amber-500/20 disabled:cursor-not-allowed disabled:opacity-40"
                       >
-                        Clear
+                        Reset
+                      </button>
+                      <button
+                        type="button"
+                        disabled={captionCuesCount === 0 && captionProcessedSeconds === 0}
+                        onClick={onDeleteCaptions}
+                        title="Delete current subtitle and turn off Live Captions"
+                        className="rounded-md border border-base-700 px-2 py-0.5 text-red-300 transition hover:bg-red-500/20 disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        Delete
                       </button>
                     </div>
                   </div>

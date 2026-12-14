@@ -531,6 +531,26 @@ export function useFolderCaptionPreloader({
     updateQueue(() => []);
   }, [updateQueue]);
 
+  const deleteCaptionsForVideo = useCallback(
+    async (videoId: string) => {
+      removeFromQueue(videoId);
+      await captionStore.delete(videoId).catch(() => {});
+      captionWorkerClient.emitCacheUpdated(videoId);
+    },
+    [removeFromQueue],
+  );
+
+  const resetCaptionsForVideo = useCallback(
+    async (video: LibraryVideo, options: { enqueue?: boolean } = {}) => {
+      const { enqueue = true } = options;
+      await deleteCaptionsForVideo(video.id);
+      if (enqueue) {
+        enqueueVideos([video], { autoStart: true, moveToFront: true });
+      }
+    },
+    [deleteCaptionsForVideo, enqueueVideos],
+  );
+
   const readyVideosCount = useMemo(() => {
     let count = 0;
     for (const v of videos) {
@@ -591,5 +611,7 @@ export function useFolderCaptionPreloader({
     stopPreload: pauseQueue,
     clearFinishedFromQueue,
     clearQueue,
+    deleteCaptionsForVideo,
+    resetCaptionsForVideo,
   };
 }

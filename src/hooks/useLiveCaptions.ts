@@ -64,6 +64,8 @@ export function useLiveCaptions({
   const abortControllerRef = useRef<AbortController | null>(null);
   const inFlightRef = useRef(false);
   const generationRef = useRef(0);
+  const ignoreNextSelfCacheEventRef = useRef(false);
+  const runLoopRef = useRef<() => Promise<void>>(async () => {});
 
   const activeCacheKey = video ? `${video.id}:${settings.modelPreset}` : null;
 
@@ -89,17 +91,27 @@ export function useLiveCaptions({
         return;
       }
       if (record && record.modelPreset === preset) {
+        cuesRef.current = record.cues;
+        windowsRef.current = record.processedWindows;
         setCues(record.cues);
         setProcessedWindows(record.processedWindows);
       } else {
+        cancelActiveWork();
+        cuesRef.current = [];
+        windowsRef.current = [];
         setCues([]);
         setProcessedWindows([]);
+        if (settingsRef.current.enabled && durationRef.current > 0) {
+          void runLoopRef.current();
+        }
       }
     } catch {
+      cuesRef.current = [];
+      windowsRef.current = [];
       setCues([]);
       setProcessedWindows([]);
     }
-  }, []);
+  }, [cancelActiveWork]);
 
   // Load cached captions for the active video + model preset.
   useEffect(() => {
@@ -150,11 +162,15 @@ export function useLiveCaptions({
     };
   }, [video?.id, settings.modelPreset, cancelActiveWork, disposeExtractor]);
 
-  // Pick up updates written by the background folder preloader for the active video.
+  // Pick up updates written by the background folder preloader or card actions for the active video.
   useEffect(() => {
     return captionWorkerClient.subscribeCacheUpdated((updatedVideoId) => {
       const cur = videoRef.current;
       if (cur && cur.id === updatedVideoId) {
+        if (ignoreNextSelfCacheEventRef.current) {
+          ignoreNextSelfCacheEventRef.current = false;
+          return;
+        }
         void loadCacheForVideo(cur, settingsRef.current.modelPreset);
       }
     });
@@ -338,6 +354,8 @@ export function useLiveCaptions({
     }
   }, [cacheLoadedKey, disposeExtractor, findNextUncoveredWindow, persistCaptions]);
 
+  runLoopRef.current = runLoop;
+
   useEffect(() => {
     if (!settings.enabled) {
       cancelActiveWork();
@@ -381,7 +399,7 @@ export function useLiveCaptions({
     [processedWindows],
   );
 
-  const clearVideoCaptions = useCallback(async () => {
+  const wipeCachedCaptions = useCallback(async () => {
     if (!video) return;
     cancelActiveWork();
     cuesRef.current = [];
@@ -390,11 +408,21 @@ export function useLiveCaptions({
     setProcessedWindows([]);
     setError(null);
     await captionStore.delete(video.id).catch(() => {});
+    ignoreNextSelfCacheEventRef.current = true;
     captionWorkerClient.emitCacheUpdated(video.id);
+  }, [video, cancelActiveWork]);
+
+  const deleteVideoCaptions = useCallback(async () => {
+    await wipeCachedCaptions();
+    setStatus('idle');
+  }, [wipeCachedCaptions]);
+
+  const resetVideoCaptions = useCallback(async () => {
+    await wipeCachedCaptions();
     if (settingsRef.current.enabled) {
       void runLoop();
     }
-  }, [video, cancelActiveWork, runLoop]);
+  }, [wipeCachedCaptions, runLoop]);
 
   const retryCaptions = useCallback(() => {
     setError(null);
@@ -416,7 +444,8 @@ export function useLiveCaptions({
     error,
     isCurrentTimePending,
     processedSeconds,
-    clearVideoCaptions,
+    deleteVideoCaptions,
+    resetVideoCaptions,
     retryCaptions,
     exportSrt,
   };
