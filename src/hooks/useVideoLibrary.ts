@@ -7,7 +7,8 @@ import {
 } from '../services/fileSystem';
 import { computeLegacyVideoIds } from '../services/videoIdentifier';
 import { generateThumbnail, readVideoDuration, THUMBNAIL_VERSION } from '../services/thumbnail';
-import { progressStore, thumbnailStore, videoStore } from '../services/indexedDb';
+import { captionStore, progressStore, thumbnailStore, videoStore } from '../services/indexedDb';
+import { subscribeRemoteDbUpdate } from '../services/sharedDbSync';
 import type {
   DiscoveredFolder,
   LibraryFolder,
@@ -95,6 +96,23 @@ export function useVideoLibrary({ directoryHandle }: UseVideoLibraryOptions) {
     setSearch('');
     attemptedDurationRef.current.clear();
   }, [directoryHandle]);
+
+  // Refresh in-memory progress & metadata when shared-db sync pulls updates from another port.
+  useEffect(() => {
+    return subscribeRemoteDbUpdate(() => {
+      void Promise.all([progressStore.getAll(), videoStore.getAll()]).then(([allProg, allMeta]) => {
+        const progMap = new Map(allProg.map((p) => [p.videoId, p]));
+        const metaMap = new Map(allMeta.map((m) => [m.id, m]));
+        setVideos((prev) =>
+          prev.map((v) => ({
+            ...v,
+            duration: metaMap.get(v.id)?.duration ?? v.duration,
+            progress: progMap.get(v.id) ?? null,
+          })),
+        );
+      });
+    });
+  }, []);
 
   const setCurrentFolderPath = useCallback((path: string) => {
     setCurrentFolderPathState(path);
@@ -422,6 +440,7 @@ export function useVideoLibrary({ directoryHandle }: UseVideoLibraryOptions) {
           videoStore.delete(video.id),
           progressStore.delete(video.id),
           thumbnailStore.delete(video.id),
+          captionStore.delete(video.id),
         ]);
       }
     },

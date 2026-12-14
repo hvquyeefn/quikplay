@@ -8,9 +8,12 @@ import { ShortcutsPage } from './components/ShortcutsPage/ShortcutsPage';
 import { VideoGrid } from './components/VideoGrid/VideoGrid';
 import { VideoPlayer } from './components/VideoPlayer/VideoPlayer';
 import { useFolder } from './hooks/useFolder';
+import { useFolderCaptionPreloader } from './hooks/useFolderCaptionPreloader';
 import { useVideoLibrary } from './hooks/useVideoLibrary';
 import { useVideoPlayer } from './hooks/useVideoPlayer';
 import { useVideoProgress } from './hooks/useVideoProgress';
+import { saveSyncedPref, subscribeRemoteDbUpdate } from './services/sharedDbSync';
+import type { CaptionSettings } from './types/captions';
 import type { ShortcutActionId, ShortcutMap } from './types/shortcuts';
 import type { LibraryVideo, PlayerSizeSetting } from './types/video';
 import {
@@ -26,9 +29,44 @@ import {
 const PLAYER_SIZE_KEY = 'lvp:player-size';
 const SEEK_SECONDS_KEY = 'lvp:seek-seconds';
 const PLAYBACK_RATE_KEY = 'lvp:playback-rate';
+const CAPTION_SETTINGS_KEY = 'lvp:caption-settings';
 const DEFAULT_SEEK_SECONDS = 10;
 const DEFAULT_PLAYBACK_RATE = 1;
 const SPEED_SHORTCUT_STEP = 0.25;
+
+const DEFAULT_CAPTION_SETTINGS: CaptionSettings = {
+  enabled: false,
+  displayMode: 'vi',
+  modelPreset: 'tiny.en',
+  fontSize: 'md',
+};
+
+function loadCaptionSettings(): CaptionSettings {
+  try {
+    const raw = localStorage.getItem(CAPTION_SETTINGS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<CaptionSettings>;
+      return {
+        enabled: typeof parsed.enabled === 'boolean' ? parsed.enabled : DEFAULT_CAPTION_SETTINGS.enabled,
+        displayMode:
+          parsed.displayMode === 'vi' || parsed.displayMode === 'bilingual' || parsed.displayMode === 'en'
+            ? parsed.displayMode
+            : DEFAULT_CAPTION_SETTINGS.displayMode,
+        modelPreset:
+          parsed.modelPreset === 'tiny.en' || parsed.modelPreset === 'base.en'
+            ? parsed.modelPreset
+            : DEFAULT_CAPTION_SETTINGS.modelPreset,
+        fontSize:
+          parsed.fontSize === 'sm' || parsed.fontSize === 'md' || parsed.fontSize === 'lg'
+            ? parsed.fontSize
+            : DEFAULT_CAPTION_SETTINGS.fontSize,
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return DEFAULT_CAPTION_SETTINGS;
+}
 
 function getInitialPage(): AppPage {
   if (typeof window !== 'undefined' && window.location.hash === '#/shortcuts') {
@@ -89,6 +127,7 @@ export default function App() {
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [currentPage, setCurrentPage] = useState<AppPage>(getInitialPage);
   const [shortcuts, setShortcuts] = useState<ShortcutMap>(loadShortcuts);
+  const [captionSettings, setCaptionSettings] = useState<CaptionSettings>(loadCaptionSettings);
 
   const effectivePlaybackRate = videoPlaybackRateOverride ?? globalPlaybackRate;
 
@@ -129,33 +168,60 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [library.allVideos]);
 
+  const prefsInitializedRef = useRef(false);
+  const skipNextPrefSyncRef = useRef(false);
+
   useEffect(() => {
-    try {
-      localStorage.setItem(PLAYER_SIZE_KEY, JSON.stringify(sizeSetting));
-    } catch {
-      // ignore
-    }
+    return subscribeRemoteDbUpdate(() => {
+      skipNextPrefSyncRef.current = true;
+      setSizeSetting(loadPlayerSize());
+      setSeekSeconds(loadSeekSeconds());
+      setGlobalPlaybackRate(loadPlaybackRate());
+      setShortcuts(loadShortcuts());
+      setCaptionSettings(loadCaptionSettings());
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!prefsInitializedRef.current || skipNextPrefSyncRef.current) return;
+    saveSyncedPref(PLAYER_SIZE_KEY, JSON.stringify(sizeSetting));
   }, [sizeSetting]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(SEEK_SECONDS_KEY, String(seekSeconds));
-    } catch {
-      // ignore
-    }
+    if (!prefsInitializedRef.current || skipNextPrefSyncRef.current) return;
+    saveSyncedPref(SEEK_SECONDS_KEY, String(seekSeconds));
   }, [seekSeconds]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(PLAYBACK_RATE_KEY, String(globalPlaybackRate));
-    } catch {
-      // ignore
-    }
+    if (!prefsInitializedRef.current || skipNextPrefSyncRef.current) return;
+    saveSyncedPref(PLAYBACK_RATE_KEY, String(globalPlaybackRate));
   }, [globalPlaybackRate]);
 
   useEffect(() => {
+    if (!prefsInitializedRef.current || skipNextPrefSyncRef.current) return;
     saveShortcuts(shortcuts);
   }, [shortcuts]);
+
+  useEffect(() => {
+    if (!prefsInitializedRef.current || skipNextPrefSyncRef.current) return;
+    saveSyncedPref(CAPTION_SETTINGS_KEY, JSON.stringify(captionSettings));
+  }, [captionSettings]);
+
+  useEffect(() => {
+    skipNextPrefSyncRef.current = false;
+  }, [sizeSetting, seekSeconds, globalPlaybackRate, shortcuts, captionSettings]);
+
+  useEffect(() => {
+    prefsInitializedRef.current = true;
+  }, []);
+
+  const handleToggleCaptions = useCallback(() => {
+    setCaptionSettings((prev) => ({ ...prev, enabled: !prev.enabled }));
+  }, []);
+
+  const handleUpdateCaptionSettings = useCallback((patch: Partial<CaptionSettings>) => {
+    setCaptionSettings((prev) => ({ ...prev, ...patch }));
+  }, []);
 
   useEffect(() => {
     const onHashChange = () => {
@@ -288,6 +354,12 @@ export default function App() {
     [library],
   );
 
+  const captionPreloader = useFolderCaptionPreloader({
+    videos: library.videos,
+    modelPreset: captionSettings.modelPreset,
+    onDurationKnown: handleDurationKnown,
+  });
+
   const handleResetProgress = useCallback(
     async (videoId: string) => {
       const updated = await library.resetVideoProgress(videoId);
@@ -353,6 +425,7 @@ export default function App() {
       togglePlay: getPrimaryShortcutLabel(shortcuts.togglePlay),
       togglePip: getPrimaryShortcutLabel(shortcuts.togglePip),
       toggleFullscreen: getPrimaryShortcutLabel(shortcuts.toggleFullscreen),
+      toggleCaptions: getPrimaryShortcutLabel(shortcuts.toggleCaptions),
     }),
     [shortcuts],
   );
@@ -398,6 +471,9 @@ export default function App() {
         case 'togglePip':
           void player.togglePip();
           break;
+        case 'toggleCaptions':
+          handleToggleCaptions();
+          break;
         case 'speedDown':
           handleGlobalPlaybackRateChange(
             normalizePlaybackRate(effectivePlaybackRate - SPEED_SHORTCUT_STEP),
@@ -425,6 +501,7 @@ export default function App() {
     currentPage,
     effectivePlaybackRate,
     handleGlobalPlaybackRateChange,
+    handleToggleCaptions,
     pendingDeleteVideo,
     player,
     seekSeconds,
@@ -496,9 +573,12 @@ export default function App() {
                   savedProgress={progress.savedProgress}
                   loadedProgressVideoId={progress.loadedProgressVideoId}
                   sizeSetting={sizeSetting}
+                  captionSettings={captionSettings}
                   shortcutHints={shortcutHints}
                   onSizeChange={setSizeSetting}
                   onDurationKnown={handleDurationKnown}
+                  onToggleCaptions={handleToggleCaptions}
+                  onUpdateCaptionSettings={handleUpdateCaptionSettings}
                 />
               </section>
 
@@ -531,16 +611,73 @@ export default function App() {
 
                   {library.videos.length > 0 ? (
                     <div>
-                      <h2 className="mb-3 text-sm font-medium text-neutral-400">
-                        Videos ({library.videos.length})
-                      </h2>
+                      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                        <h2 className="text-sm font-medium text-neutral-400">
+                          Videos ({library.videos.length})
+                        </h2>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          {captionPreloader.preloadState.error && (
+                            <span className="max-w-xs truncate text-xs text-red-400">
+                              {captionPreloader.preloadState.error}
+                            </span>
+                          )}
+
+                          {captionPreloader.preloadState.isRunning ? (
+                            <div className="flex items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-xs text-emerald-200">
+                              <span className="h-2.5 w-2.5 animate-spin rounded-full border-2 border-emerald-400/40 border-t-emerald-300" />
+                              <span className="max-w-[260px] truncate tabular-nums">
+                                {captionPreloader.modelProgress
+                                  ? `Loading AI (${captionPreloader.modelProgress.stage === 'asr' ? captionSettings.modelPreset : 'EN→VI'}) ${captionPreloader.modelProgress.progress}%`
+                                  : captionPreloader.preloadState.currentVideoName
+                                    ? `${captionPreloader.preloadState.completedVideos + 1}/${captionPreloader.preloadState.totalVideos} · ${captionPreloader.preloadState.currentVideoName} (${captionPreloader.preloadState.currentVideoPct}%)`
+                                    : 'Preparing...'}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={captionPreloader.stopPreload}
+                                className="rounded-full bg-white/15 px-2 py-0.5 text-[11px] font-medium text-white transition hover:bg-white/25"
+                              >
+                                Stop
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={
+                                captionPreloader.readyVideosCount >= library.videos.length
+                              }
+                              onClick={captionPreloader.preloadFolder}
+                              title="Pre-generate and cache English-to-Vietnamese subtitles for all videos in this folder"
+                              className={`flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition ${
+                                captionPreloader.readyVideosCount >= library.videos.length
+                                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300 cursor-default'
+                                  : 'border-base-700 bg-base-800 text-neutral-200 hover:border-neutral-400 hover:bg-base-700 hover:text-white'
+                              }`}
+                            >
+                              <span>
+                                {captionPreloader.readyVideosCount >= library.videos.length
+                                  ? 'All Việt Sub Ready ✓'
+                                  : 'Preload Việt Sub'}
+                              </span>
+                              <span className="tabular-nums text-[11px] text-neutral-400">
+                                {captionPreloader.readyVideosCount}/{library.videos.length}
+                              </span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
                       <VideoGrid
                         videos={library.videos}
                         activeVideoId={activeVideo?.id ?? null}
+                        captionSummaries={captionPreloader.summaries}
+                        preloadingVideoId={captionPreloader.preloadState.currentVideoId}
+                        preloadingPct={captionPreloader.preloadState.currentVideoPct}
                         onSelect={handleSelectVideo}
                         onResetProgress={handleResetProgress}
                         onToggleWatchedFull={handleToggleWatchedFull}
                         onRequestDelete={handleRequestDelete}
+                        onPreloadCaptions={captionPreloader.preloadSingleVideo}
                       />
                     </div>
                   ) : library.subfolders.length === 0 ? (

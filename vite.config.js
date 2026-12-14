@@ -1,7 +1,348 @@
+var __assign = (this && this.__assign) || function () {
+    __assign = Object.assign || function(t) {
+        for (var s, i = 1, n = arguments.length; i < n; i++) {
+            s = arguments[i];
+            for (var p in s) if (Object.prototype.hasOwnProperty.call(s, p))
+                t[p] = s[p];
+        }
+        return t;
+    };
+    return __assign.apply(this, arguments);
+};
+var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, generator) {
+    function adopt(value) { return value instanceof P ? value : new P(function (resolve) { resolve(value); }); }
+    return new (P || (P = Promise))(function (resolve, reject) {
+        function fulfilled(value) { try { step(generator.next(value)); } catch (e) { reject(e); } }
+        function rejected(value) { try { step(generator["throw"](value)); } catch (e) { reject(e); } }
+        function step(result) { result.done ? resolve(result.value) : adopt(result.value).then(fulfilled, rejected); }
+        step((generator = generator.apply(thisArg, _arguments || [])).next());
+    });
+};
+var __generator = (this && this.__generator) || function (thisArg, body) {
+    var _ = { label: 0, sent: function() { if (t[0] & 1) throw t[1]; return t[1]; }, trys: [], ops: [] }, f, y, t, g = Object.create((typeof Iterator === "function" ? Iterator : Object).prototype);
+    return g.next = verb(0), g["throw"] = verb(1), g["return"] = verb(2), typeof Symbol === "function" && (g[Symbol.iterator] = function() { return this; }), g;
+    function verb(n) { return function (v) { return step([n, v]); }; }
+    function step(op) {
+        if (f) throw new TypeError("Generator is already executing.");
+        while (g && (g = 0, op[0] && (_ = 0)), _) try {
+            if (f = 1, y && (t = op[0] & 2 ? y["return"] : op[0] ? y["throw"] || ((t = y["return"]) && t.call(y), 0) : y.next) && !(t = t.call(y, op[1])).done) return t;
+            if (y = 0, t) op = [op[0] & 2, t.value];
+            switch (op[0]) {
+                case 0: case 1: t = op; break;
+                case 4: _.label++; return { value: op[1], done: false };
+                case 5: _.label++; y = op[1]; op = [0]; continue;
+                case 7: op = _.ops.pop(); _.trys.pop(); continue;
+                default:
+                    if (!(t = _.trys, t = t.length > 0 && t[t.length - 1]) && (op[0] === 6 || op[0] === 2)) { _ = 0; continue; }
+                    if (op[0] === 3 && (!t || (op[1] > t[0] && op[1] < t[3]))) { _.label = op[1]; break; }
+                    if (op[0] === 6 && _.label < t[1]) { _.label = t[1]; t = op; break; }
+                    if (t && _.label < t[2]) { _.label = t[2]; _.ops.push(op); break; }
+                    if (t[2]) _.ops.pop();
+                    _.trys.pop(); continue;
+            }
+            op = body.call(thisArg, _);
+        } catch (e) { op = [6, e]; y = 0; } finally { f = t = 0; }
+        if (op[0] & 5) throw op[1]; return { value: op[0] ? op[1] : void 0, done: true };
+    }
+};
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+var DB_FILE = path.resolve(process.cwd(), '.quikplay-db.json');
+function createEmptyDb() {
+    return {
+        version: 1,
+        videos: {},
+        progress: {},
+        captions: {},
+        settings: {},
+        prefs: {},
+        deletedVideos: {},
+        deletedProgress: {},
+        deletedCaptions: {},
+    };
+}
+var ioChain = Promise.resolve();
+function runSerialized(fn) {
+    var next = ioChain.then(fn, fn);
+    ioChain = next.catch(function () { });
+    return next;
+}
+function readSharedDb() {
+    return __awaiter(this, void 0, void 0, function () {
+        var raw, parsed, _a;
+        var _b, _c, _d, _e, _f, _g, _h, _j;
+        return __generator(this, function (_k) {
+            switch (_k.label) {
+                case 0:
+                    _k.trys.push([0, 2, , 3]);
+                    return [4 /*yield*/, fs.readFile(DB_FILE, 'utf8')];
+                case 1:
+                    raw = _k.sent();
+                    parsed = JSON.parse(raw);
+                    return [2 /*return*/, __assign(__assign(__assign({}, createEmptyDb()), parsed), { videos: (_b = parsed.videos) !== null && _b !== void 0 ? _b : {}, progress: (_c = parsed.progress) !== null && _c !== void 0 ? _c : {}, captions: (_d = parsed.captions) !== null && _d !== void 0 ? _d : {}, settings: (_e = parsed.settings) !== null && _e !== void 0 ? _e : {}, prefs: (_f = parsed.prefs) !== null && _f !== void 0 ? _f : {}, deletedVideos: (_g = parsed.deletedVideos) !== null && _g !== void 0 ? _g : {}, deletedProgress: (_h = parsed.deletedProgress) !== null && _h !== void 0 ? _h : {}, deletedCaptions: (_j = parsed.deletedCaptions) !== null && _j !== void 0 ? _j : {} })];
+                case 2:
+                    _a = _k.sent();
+                    return [2 /*return*/, createEmptyDb()];
+                case 3: return [2 /*return*/];
+            }
+        });
+    });
+}
+function writeSharedDb(db) {
+    return __awaiter(this, void 0, void 0, function () {
+        var tmpFile;
+        return __generator(this, function (_a) {
+            switch (_a.label) {
+                case 0:
+                    tmpFile = "".concat(DB_FILE, ".").concat(process.pid, ".").concat(Date.now(), ".tmp");
+                    return [4 /*yield*/, fs.writeFile(tmpFile, JSON.stringify(db), 'utf8')];
+                case 1:
+                    _a.sent();
+                    return [4 /*yield*/, fs.rename(tmpFile, DB_FILE)];
+                case 2:
+                    _a.sent();
+                    return [2 /*return*/];
+            }
+        });
+    });
+}
+function mergeSharedDb(current, incoming) {
+    var _a, _b, _c, _d, _e, _f, _g, _h, _j, _k, _l, _m, _o, _p, _q, _r, _s;
+    var next = {
+        version: 1,
+        videos: __assign({}, current.videos),
+        progress: __assign({}, current.progress),
+        captions: __assign({}, current.captions),
+        settings: __assign({}, current.settings),
+        prefs: __assign({}, current.prefs),
+        deletedVideos: __assign({}, current.deletedVideos),
+        deletedProgress: __assign({}, current.deletedProgress),
+        deletedCaptions: __assign({}, current.deletedCaptions),
+    };
+    if (incoming.deletedVideos) {
+        for (var _i = 0, _t = Object.entries(incoming.deletedVideos); _i < _t.length; _i++) {
+            var _u = _t[_i], id = _u[0], deletedAt = _u[1];
+            if (typeof deletedAt !== 'number')
+                continue;
+            next.deletedVideos[id] = Math.max((_a = next.deletedVideos[id]) !== null && _a !== void 0 ? _a : 0, deletedAt);
+            var existingVideo = next.videos[id];
+            if (existingVideo && ((_b = existingVideo.addedAt) !== null && _b !== void 0 ? _b : 0) <= deletedAt) {
+                delete next.videos[id];
+            }
+            var existingProg = next.progress[id];
+            if (existingProg && ((_c = existingProg.updatedAt) !== null && _c !== void 0 ? _c : 0) <= deletedAt) {
+                delete next.progress[id];
+            }
+            var existingCap = next.captions[id];
+            if (existingCap && ((_d = existingCap.updatedAt) !== null && _d !== void 0 ? _d : 0) <= deletedAt) {
+                delete next.captions[id];
+            }
+        }
+    }
+    if (incoming.deletedProgress) {
+        for (var _v = 0, _w = Object.entries(incoming.deletedProgress); _v < _w.length; _v++) {
+            var _x = _w[_v], id = _x[0], deletedAt = _x[1];
+            if (typeof deletedAt !== 'number')
+                continue;
+            next.deletedProgress[id] = Math.max((_e = next.deletedProgress[id]) !== null && _e !== void 0 ? _e : 0, deletedAt);
+            var existingProg = next.progress[id];
+            if (existingProg && ((_f = existingProg.updatedAt) !== null && _f !== void 0 ? _f : 0) <= deletedAt) {
+                delete next.progress[id];
+            }
+        }
+    }
+    if (incoming.deletedCaptions) {
+        for (var _y = 0, _z = Object.entries(incoming.deletedCaptions); _y < _z.length; _y++) {
+            var _0 = _z[_y], id = _0[0], deletedAt = _0[1];
+            if (typeof deletedAt !== 'number')
+                continue;
+            next.deletedCaptions[id] = Math.max((_g = next.deletedCaptions[id]) !== null && _g !== void 0 ? _g : 0, deletedAt);
+            var existingCap = next.captions[id];
+            if (existingCap && ((_h = existingCap.updatedAt) !== null && _h !== void 0 ? _h : 0) <= deletedAt) {
+                delete next.captions[id];
+            }
+        }
+    }
+    if (incoming.videos) {
+        for (var _1 = 0, _2 = Object.entries(incoming.videos); _1 < _2.length; _1++) {
+            var _3 = _2[_1], id = _3[0], item = _3[1];
+            if (!item || typeof item !== 'object')
+                continue;
+            var deletedAt = (_j = next.deletedVideos[id]) !== null && _j !== void 0 ? _j : 0;
+            var itemAddedAt = typeof item.addedAt === 'number' ? item.addedAt : 0;
+            if (deletedAt > itemAddedAt)
+                continue;
+            var cur = next.videos[id];
+            if (!cur || itemAddedAt >= ((_k = cur.addedAt) !== null && _k !== void 0 ? _k : 0)) {
+                next.videos[id] = item;
+            }
+        }
+    }
+    if (incoming.progress) {
+        for (var _4 = 0, _5 = Object.entries(incoming.progress); _4 < _5.length; _4++) {
+            var _6 = _5[_4], id = _6[0], item = _6[1];
+            if (!item || typeof item !== 'object')
+                continue;
+            var deletedAt = Math.max((_l = next.deletedVideos[id]) !== null && _l !== void 0 ? _l : 0, (_m = next.deletedProgress[id]) !== null && _m !== void 0 ? _m : 0);
+            var itemUpdatedAt = typeof item.updatedAt === 'number' ? item.updatedAt : 0;
+            if (deletedAt > itemUpdatedAt)
+                continue;
+            var cur = next.progress[id];
+            if (!cur || itemUpdatedAt >= ((_o = cur.updatedAt) !== null && _o !== void 0 ? _o : 0)) {
+                next.progress[id] = item;
+            }
+        }
+    }
+    if (incoming.captions) {
+        for (var _7 = 0, _8 = Object.entries(incoming.captions); _7 < _8.length; _7++) {
+            var _9 = _8[_7], id = _9[0], item = _9[1];
+            if (!item || typeof item !== 'object')
+                continue;
+            var deletedAt = Math.max((_p = next.deletedVideos[id]) !== null && _p !== void 0 ? _p : 0, (_q = next.deletedCaptions[id]) !== null && _q !== void 0 ? _q : 0);
+            var itemUpdatedAt = typeof item.updatedAt === 'number' ? item.updatedAt : 0;
+            if (deletedAt > itemUpdatedAt)
+                continue;
+            var cur = next.captions[id];
+            if (!cur || itemUpdatedAt >= ((_r = cur.updatedAt) !== null && _r !== void 0 ? _r : 0)) {
+                next.captions[id] = item;
+            }
+        }
+    }
+    if (incoming.settings) {
+        for (var _10 = 0, _11 = Object.entries(incoming.settings); _10 < _11.length; _10++) {
+            var _12 = _11[_10], key = _12[0], item = _12[1];
+            if (!item || typeof item !== 'object')
+                continue;
+            var cur = next.settings[key];
+            var itemUpdatedAt = typeof item.updatedAt === 'number' ? item.updatedAt : 0;
+            if (!cur || itemUpdatedAt >= ((_s = cur.updatedAt) !== null && _s !== void 0 ? _s : 0)) {
+                next.settings[key] = item;
+            }
+        }
+    }
+    if (incoming.prefs) {
+        for (var _13 = 0, _14 = Object.entries(incoming.prefs); _13 < _14.length; _13++) {
+            var _15 = _14[_13], key = _15[0], item = _15[1];
+            if (!item || typeof item !== 'object')
+                continue;
+            var cur = next.prefs[key];
+            if (!cur || item.updatedAt >= cur.updatedAt) {
+                next.prefs[key] = item;
+            }
+        }
+    }
+    return next;
+}
+function readJsonBody(req) {
+    return new Promise(function (resolve, reject) {
+        var chunks = [];
+        var totalBytes = 0;
+        var maxBytes = 64 * 1024 * 1024; // 64 MB safety cap
+        req.on('data', function (chunk) {
+            totalBytes += chunk.length;
+            if (totalBytes > maxBytes) {
+                reject(new Error('Sync payload too large'));
+                req.destroy();
+                return;
+            }
+            chunks.push(chunk);
+        });
+        req.on('end', function () {
+            try {
+                var text = Buffer.concat(chunks).toString('utf8');
+                resolve(text ? JSON.parse(text) : {});
+            }
+            catch (err) {
+                reject(err);
+            }
+        });
+        req.on('error', reject);
+    });
+}
+function attachSharedDbMiddleware(middlewares) {
+    var _this = this;
+    middlewares.use(function (req, res, next) {
+        var _a;
+        var urlPath = (_a = req.url) === null || _a === void 0 ? void 0 : _a.split('?')[0];
+        if (urlPath !== '/__quikplay_db' && urlPath !== '/__quikplay_db/sync') {
+            next();
+            return;
+        }
+        if (req.method === 'GET' && urlPath === '/__quikplay_db') {
+            void runSerialized(function () { return readSharedDb(); })
+                .then(function (db) {
+                res.statusCode = 200;
+                res.setHeader('Content-Type', 'application/json');
+                res.setHeader('Cache-Control', 'no-store');
+                res.end(JSON.stringify(db));
+            })
+                .catch(function (err) {
+                res.statusCode = 500;
+                res.setHeader('Content-Type', 'application/json');
+                res.end(JSON.stringify({ error: err instanceof Error ? err.message : 'Read failed' }));
+            });
+            return;
+        }
+        if (req.method === 'POST' && urlPath === '/__quikplay_db/sync') {
+            void readJsonBody(req)
+                .then(function (payload) {
+                return runSerialized(function () { return __awaiter(_this, void 0, void 0, function () {
+                    var current, merged;
+                    return __generator(this, function (_a) {
+                        switch (_a.label) {
+                            case 0: return [4 /*yield*/, readSharedDb()];
+                            case 1:
+                                current = _a.sent();
+                                merged = mergeSharedDb(current, payload);
+                                return [4 /*yield*/, writeSharedDb(merged)];
+                            case 2:
+                                _a.sent();
+                                return [2 /*return*/, merged];
+                        }
+                    });
+                }); });
+            })
+                .then(function (merged) {
+                res.statusCode = 200;
+                res.setHeader('Content-Type', 'application/json');
+                res.setHeader('Cache-Control', 'no-store');
+                res.end(JSON.stringify(merged));
+            })
+                .catch(function (err) {
+                res.statusCode = 400;
+                res.setHeader('Content-Type', 'application/json');
+                res.end(JSON.stringify({ error: err instanceof Error ? err.message : 'Sync failed' }));
+            });
+            return;
+        }
+        res.statusCode = 405;
+        res.end();
+    });
+}
+function quikplaySharedDbPlugin() {
+    return {
+        name: 'quikplay-shared-db',
+        configureServer: function (server) {
+            attachSharedDbMiddleware(server.middlewares);
+        },
+        configurePreviewServer: function (server) {
+            attachSharedDbMiddleware(server.middlewares);
+        },
+    };
+}
 export default defineConfig({
-    plugins: [react()],
+    plugins: [react(), quikplaySharedDbPlugin()],
+    optimizeDeps: {
+        exclude: ['@huggingface/transformers'],
+    },
+    worker: {
+        format: 'es',
+    },
+    build: {
+        target: 'esnext',
+    },
     server: {
         port: 6969,
     },

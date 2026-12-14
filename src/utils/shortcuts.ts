@@ -1,3 +1,4 @@
+import { saveSyncedPref } from '../services/sharedDbSync';
 import type {
   ShortcutActionId,
   ShortcutBinding,
@@ -69,6 +70,14 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
     description: 'Pin or unpin the floating mini-player.',
     category: 'player',
     defaultKeys: ['P'],
+    requiresActiveVideo: true,
+  },
+  {
+    id: 'toggleCaptions',
+    label: 'Toggle Live Captions',
+    description: 'Turn English-to-Vietnamese live captions on or off.',
+    category: 'player',
+    defaultKeys: ['C'],
     requiresActiveVideo: true,
   },
   {
@@ -168,11 +177,7 @@ export function loadShortcuts(): ShortcutMap {
 }
 
 export function saveShortcuts(shortcuts: ShortcutMap): void {
-  try {
-    localStorage.setItem(SHORTCUTS_STORAGE_KEY, JSON.stringify(shortcuts));
-  } catch {
-    // ignore storage errors
-  }
+  saveSyncedPref(SHORTCUTS_STORAGE_KEY, JSON.stringify(shortcuts));
 }
 
 export function getShortcutDefinition(id: ShortcutActionId): ShortcutDefinition {

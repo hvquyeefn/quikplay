@@ -4,3 +4,5 @@ dist
 *.local
 *.tsbuildinfo
 vite.config.d.ts
+.quikplay-db.json
+.quikplay-db.json.*.tmp
