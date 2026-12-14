@@ -707,8 +707,10 @@ export function VideoPlayer({
                   captionSettings={captionSettings}
                   captionStatus={captions.status}
                   captionBackend={captions.backend}
+                  captionTranslatorBackend={captions.translatorBackend}
                   captionCuesCount={captions.cues.length}
                   captionProcessedSeconds={captions.processedSeconds}
+                  captionIsComplete={captions.isCompleted}
                   cachedModelPreset={captions.cachedModelPreset}
                   isRetranslating={captions.isRetranslating}
                   retranslateProgress={captions.retranslateProgress}

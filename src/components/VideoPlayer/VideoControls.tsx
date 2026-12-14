@@ -33,8 +33,10 @@ interface VideoControlsProps {
   captionSettings: CaptionSettings;
   captionStatus: CaptionEngineStatus;
   captionBackend: 'webgpu' | 'wasm' | null;
+  captionTranslatorBackend?: 'webgpu' | 'wasm' | null;
   captionCuesCount: number;
   captionProcessedSeconds: number;
+  captionIsComplete?: boolean;
   cachedModelPreset: WhisperModelPreset | null;
   isRetranslating: boolean;
   retranslateProgress: CaptionModelProgress | null;
@@ -82,8 +84,10 @@ export function VideoControls({
   captionSettings,
   captionStatus,
   captionBackend,
+  captionTranslatorBackend = null,
   captionCuesCount,
   captionProcessedSeconds,
+  captionIsComplete = false,
   cachedModelPreset,
   isRetranslating,
   retranslateProgress,
@@ -643,9 +647,18 @@ export function VideoControls({
                       <span aria-hidden="true">←</span>
                       <span>Subtitles (VI)</span>
                     </button>
-                    {captionBackend && (
-                      <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-medium uppercase text-emerald-300">
-                        {captionBackend}
+                    {(captionBackend || captionTranslatorBackend) && (
+                      <span
+                        title="Inference device reported by AI workers"
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-medium uppercase ${
+                          captionBackend === 'wasm' || captionTranslatorBackend === 'wasm'
+                            ? 'bg-amber-500/20 text-amber-200'
+                            : 'bg-white/10 text-emerald-300'
+                        }`}
+                      >
+                        {captionBackend === 'wasm' || captionTranslatorBackend === 'wasm'
+                          ? 'CPU/WASM'
+                          : 'WebGPU'}
                       </span>
                     )}
                   </div>
@@ -676,14 +689,22 @@ export function VideoControls({
                     </button>
                   </div>
 
-                  {captionCuesCount === 0 && (
+                  {(captionCuesCount === 0 ||
+                    (cachedModelPreset !== null && cachedModelPreset !== captionSettings.modelPreset) ||
+                    !captionIsComplete) && (
                     <button
                       type="button"
                       disabled={isVideoInQueue}
                       onClick={onQueueVideoSubtitles}
                       className="w-full rounded-xl border border-emerald-500/35 bg-emerald-500/15 px-3 py-1.5 text-xs font-medium text-emerald-200 transition hover:bg-emerald-500/25 disabled:cursor-default disabled:opacity-60"
                     >
-                      {isVideoInQueue ? 'In Sub Queue...' : '+ Add this video to Sub Queue'}
+                      {isVideoInQueue
+                        ? 'In Sub Queue...'
+                        : cachedModelPreset !== null && cachedModelPreset !== captionSettings.modelPreset
+                          ? `↑ Upgrade to ${captionSettings.modelPreset} in Sub Queue`
+                          : captionCuesCount > 0 && !captionIsComplete
+                            ? '+ Resume remaining in Sub Queue'
+                            : '+ Add this video to Sub Queue'}
                     </button>
                   )}
 
@@ -793,7 +814,7 @@ export function VideoControls({
                         type="button"
                         disabled={captionCuesCount === 0 && captionProcessedSeconds === 0}
                         onClick={onDeleteCaptions}
-                        title="Delete current subtitle and turn off Live Captions"
+                        title="Delete current subtitle and turn off Subtitles"
                         className="rounded-md border border-base-700 px-2 py-0.5 text-red-300 transition hover:bg-red-500/20 disabled:cursor-not-allowed disabled:opacity-40"
                       >
                         Delete

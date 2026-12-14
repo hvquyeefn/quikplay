@@ -791,6 +791,7 @@ export default function App() {
         modelPreset={captionSettings.modelPreset}
         modelProgress={captionPreloader.modelProgress}
         error={captionPreloader.preloadState.error}
+        isWasmFallback={captionPreloader.isWasmFallback}
         canAddFolder={captionPreloader.readyVideosCount < library.videos.length}
         onStart={captionPreloader.startQueue}
         onPause={captionPreloader.pauseQueue}

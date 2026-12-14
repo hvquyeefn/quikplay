@@ -108,6 +108,12 @@ export function useFolderCaptionPreloader({
   const [isQueueRunning, setIsQueueRunning] = useState(false);
   const [queueError, setQueueError] = useState<string | null>(null);
   const [modelProgress, setModelProgress] = useState<CaptionModelProgress | null>(null);
+  const [asrBackend, setAsrBackend] = useState<'webgpu' | 'wasm' | null>(() =>
+    captionWorkerClient.getBackend(),
+  );
+  const [translatorBackend, setTranslatorBackend] = useState<'webgpu' | 'wasm' | null>(() =>
+    captionWorkerClient.getTranslatorBackend(),
+  );
 
   const queueRef = useRef<CaptionQueueItem[]>(queue);
   queueRef.current = queue;
@@ -230,9 +236,14 @@ export function useFolderCaptionPreloader({
         setModelProgress(null);
       }
     });
+    const unsubState = captionWorkerClient.subscribeState((state) => {
+      if (state.backend) setAsrBackend(state.backend);
+      if (state.translatorBackend) setTranslatorBackend(state.translatorBackend);
+    });
     return () => {
       unsubCache();
       unsubProgress();
+      unsubState();
     };
   }, [refreshSummaries]);
 
@@ -459,6 +470,8 @@ export function useFolderCaptionPreloader({
                   ),
                 );
               })();
+              // Prevent unhandledrejection warnings while outer loop awaits next ASR chunk.
+              pendingTranslatePromise.catch(() => {});
             } else {
               const segEnd = chunkEnd;
               cursor = segEnd;
@@ -597,7 +610,7 @@ export function useFolderCaptionPreloader({
           const existingIdx = next.findIndex((item) => item.videoId === video.id);
           const summary = summaries[video.id];
           const initialPct =
-            summary && summary.duration && summary.duration > 0
+            summary && summary.isTargetPreset !== false && summary.duration && summary.duration > 0
               ? Math.min(99, Math.round((summary.processedSeconds / summary.duration) * 100))
               : 0;
 
@@ -808,6 +821,8 @@ export function useFolderCaptionPreloader({
     };
   }, [isQueueRunning, queue, queueError]);
 
+  const isWasmFallback = asrBackend === 'wasm' || translatorBackend === 'wasm';
+
   return {
     summaries,
     readyVideosCount,
@@ -816,6 +831,7 @@ export function useFolderCaptionPreloader({
     isQueueRunning,
     preloadState,
     modelProgress,
+    isWasmFallback,
     preloadFolder: enqueueFolder,
     preloadSingleVideo: enqueueVideo,
     enqueueVideo,

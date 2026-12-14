@@ -13,6 +13,7 @@ interface CaptionQueuePanelProps {
   modelPreset: WhisperModelPreset;
   modelProgress: CaptionModelProgress | null;
   error: string | null;
+  isWasmFallback?: boolean;
   canAddFolder: boolean;
   onStart: () => void;
   onPause: () => void;
@@ -33,6 +34,7 @@ export function CaptionQueuePanel({
   modelPreset,
   modelProgress,
   error,
+  isWasmFallback = false,
   canAddFolder,
   onStart,
   onPause,
@@ -108,6 +110,12 @@ export function CaptionQueuePanel({
           {error && (
             <div className="border-b border-base-800 bg-red-500/10 px-3.5 py-1.5 text-[11px] text-red-300">
               {error}
+            </div>
+          )}
+
+          {isWasmFallback && (
+            <div className="border-b border-base-800 bg-amber-500/10 px-3.5 py-1.5 text-[11px] text-amber-200">
+              Running on CPU (WASM) — WebGPU unavailable or out of VRAM; speed will be slower.
             </div>
           )}
 

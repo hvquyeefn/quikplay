@@ -38,6 +38,9 @@ export function useLiveCaptions({
   const [backend, setBackend] = useState<'webgpu' | 'wasm' | null>(() =>
     captionWorkerClient.getBackend(),
   );
+  const [translatorBackend, setTranslatorBackend] = useState<'webgpu' | 'wasm' | null>(() =>
+    captionWorkerClient.getTranslatorBackend(),
+  );
   const [error, setError] = useState<string | null>(null);
   const [isRetranslating, setIsRetranslating] = useState(false);
   const [retranslateProgress, setRetranslateProgress] = useState<CaptionModelProgress | null>(null);
@@ -135,6 +138,7 @@ export function useLiveCaptions({
   useEffect(() => {
     const unsubState = captionWorkerClient.subscribeState((state) => {
       if (state.backend) setBackend(state.backend);
+      if (state.translatorBackend) setTranslatorBackend(state.translatorBackend);
     });
     const unsubProgress = captionWorkerClient.subscribeProgress((prog) => {
       if (isRetranslatingRef.current) {
@@ -289,6 +293,11 @@ export function useLiveCaptions({
     [processedWindows],
   );
 
+  const isCompleted = useMemo(
+    () => duration > 0 && isRangeCovered(processedWindows, 0, Math.max(0, duration - 0.5)),
+    [processedWindows, duration],
+  );
+
   const exportSrt = useCallback(() => {
     if (!video || cuesRef.current.length === 0) return;
     downloadSrtFile(video.name, cuesRef.current, settingsRef.current.displayMode);
@@ -300,10 +309,12 @@ export function useLiveCaptions({
     cachedModelPreset,
     status,
     backend,
+    translatorBackend,
     error,
     isRetranslating,
     retranslateProgress,
     processedSeconds,
+    isCompleted,
     deleteVideoCaptions,
     retranslateVideoCaptions,
     exportSrt,
