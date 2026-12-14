@@ -4,6 +4,7 @@ import type {
   CaptionDisplayMode,
   CaptionEngineStatus,
   CaptionFontSize,
+  CaptionModelProgress,
   CaptionSettings,
   TranslatorEngine,
   WhisperModelPreset,
@@ -36,7 +37,9 @@ interface VideoControlsProps {
   captionBackend: 'webgpu' | 'wasm' | null;
   captionCuesCount: number;
   captionProcessedSeconds: number;
+  cachedModelPreset: WhisperModelPreset | null;
   isRetranslating: boolean;
+  retranslateProgress: CaptionModelProgress | null;
   isVideoInQueue: boolean;
   onPopupOpenChange?: (open: boolean) => void;
   onTogglePlay: () => void;
@@ -83,7 +86,9 @@ export function VideoControls({
   captionBackend,
   captionCuesCount,
   captionProcessedSeconds,
+  cachedModelPreset,
   isRetranslating,
+  retranslateProgress,
   isVideoInQueue,
   onPopupOpenChange,
   onTogglePlay,
@@ -652,7 +657,7 @@ export function VideoControls({
                       <p className="text-xs font-medium text-neutral-100">Show Subtitles</p>
                       <p className="text-[10px] text-neutral-400">
                         {captionCuesCount > 0
-                          ? `${captionCuesCount} lines cached`
+                          ? `${captionCuesCount} lines cached${cachedModelPreset ? ` (${cachedModelPreset})` : ''}`
                           : 'Generate via Sub Queue'}
                       </p>
                     </div>
@@ -829,7 +834,9 @@ export function VideoControls({
 
                   <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-base-800 pt-2 text-[11px]">
                     <span className="tabular-nums text-neutral-400">
-                      {captionCuesCount} lines · {formatTime(captionProcessedSeconds)}
+                      {isRetranslating && retranslateProgress
+                        ? `Loading translator ${retranslateProgress.progress}%`
+                        : `${captionCuesCount} lines · ${formatTime(captionProcessedSeconds)}`}
                     </span>
                     <div className="flex flex-wrap items-center gap-1">
                       <button
@@ -839,7 +846,11 @@ export function VideoControls({
                         title="Re-translate existing English captions using the selected Translator"
                         className="rounded-md border border-base-700 px-2 py-0.5 text-emerald-200 transition hover:bg-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-40"
                       >
-                        {isRetranslating ? 'Translating...' : 'Re-translate'}
+                        {isRetranslating
+                          ? retranslateProgress && retranslateProgress.progress > 0
+                            ? `Loading ${retranslateProgress.progress}%`
+                            : 'Translating...'
+                          : 'Re-translate'}
                       </button>
                       <button
                         type="button"

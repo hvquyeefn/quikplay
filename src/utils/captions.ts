@@ -110,13 +110,13 @@ export function mergeCues(
 
 export function findActiveCue(cues: CaptionCue[], time: number): CaptionCue | null {
   if (cues.length === 0) return null;
-  // Binary search for the last cue with start <= time
+  // Binary search for the last cue with start <= time.
   let lo = 0;
   let hi = cues.length - 1;
   let candidate = -1;
   while (lo <= hi) {
     const mid = (lo + hi) >> 1;
-    if (cues[mid].start <= time + 0.05) {
+    if (cues[mid].start <= time) {
       candidate = mid;
       lo = mid + 1;
     } else {
@@ -124,21 +124,29 @@ export function findActiveCue(cues: CaptionCue[], time: number): CaptionCue | nu
     }
   }
 
-  if (candidate >= 0) {
-    const cue = cues[candidate];
+  // Check candidate and any immediately preceding overlapping cues.
+  for (let i = candidate; i >= 0 && i >= candidate - 4; i--) {
+    const cue = cues[i];
     if (time <= cue.end + 0.15) {
       return cue;
     }
   }
+
+  // Slight look-ahead grace (40ms) for upcoming cue.
+  const nextCue = cues[candidate + 1];
+  if (nextCue && nextCue.start <= time + 0.04 && time <= nextCue.end + 0.15) {
+    return nextCue;
+  }
+
   return null;
 }
 
 function formatSrtTimestamp(seconds: number): string {
-  const safe = Math.max(0, seconds);
-  const hrs = Math.floor(safe / 3600);
-  const mins = Math.floor((safe % 3600) / 60);
-  const secs = Math.floor(safe % 60);
-  const ms = Math.round((safe - Math.floor(safe)) * 1000);
+  const totalMs = Math.max(0, Math.round(seconds * 1000));
+  const hrs = Math.floor(totalMs / 3_600_000);
+  const mins = Math.floor((totalMs % 3_600_000) / 60_000);
+  const secs = Math.floor((totalMs % 60_000) / 1000);
+  const ms = totalMs % 1000;
   const pad = (n: number, len = 2) => String(n).padStart(len, '0');
   return `${pad(hrs)}:${pad(mins)}:${pad(secs)},${pad(ms, 3)}`;
 }

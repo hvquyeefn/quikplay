@@ -4,8 +4,10 @@ import { captionStore } from '../services/indexedDb';
 import type {
   CaptionCue,
   CaptionEngineStatus,
+  CaptionModelProgress,
   CaptionSettings,
   CaptionWindow,
+  WhisperModelPreset,
 } from '../types/captions';
 import type { LibraryVideo } from '../types/video';
 import {
@@ -30,77 +32,90 @@ export function useLiveCaptions({
 }: UseLiveCaptionsOptions) {
   const [cues, setCues] = useState<CaptionCue[]>([]);
   const [processedWindows, setProcessedWindows] = useState<CaptionWindow[]>([]);
+  const [cachedModelPreset, setCachedModelPreset] = useState<WhisperModelPreset | null>(null);
   const [status, setStatus] = useState<CaptionEngineStatus>('idle');
   const [backend, setBackend] = useState<'webgpu' | 'wasm' | null>(() =>
     captionWorkerClient.getBackend(),
   );
   const [error, setError] = useState<string | null>(null);
   const [isRetranslating, setIsRetranslating] = useState(false);
+  const [retranslateProgress, setRetranslateProgress] = useState<CaptionModelProgress | null>(null);
 
   const cuesRef = useRef<CaptionCue[]>([]);
   cuesRef.current = cues;
   const windowsRef = useRef<CaptionWindow[]>([]);
   windowsRef.current = processedWindows;
+  const cachedPresetRef = useRef<WhisperModelPreset | null>(cachedModelPreset);
+  cachedPresetRef.current = cachedModelPreset;
   const durationRef = useRef(duration);
   durationRef.current = duration;
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const videoRef = useRef(video);
   videoRef.current = video;
+  const isRetranslatingRef = useRef(false);
+  isRetranslatingRef.current = isRetranslating;
 
   const retranslateAbortRef = useRef<AbortController | null>(null);
   const retranslateGenRef = useRef(0);
   const ignoreNextSelfCacheEventRef = useRef(false);
 
-  const loadCacheForVideo = useCallback(
-    async (targetVideo: LibraryVideo, preset: CaptionSettings['modelPreset']) => {
-      try {
-        const record = await captionStore.get(targetVideo.id);
-        if (videoRef.current?.id !== targetVideo.id || settingsRef.current.modelPreset !== preset) {
-          return;
-        }
-        if (record && record.modelPreset === preset) {
-          cuesRef.current = record.cues;
-          windowsRef.current = record.processedWindows;
-          setCues(record.cues);
-          setProcessedWindows(record.processedWindows);
-          setStatus(record.cues.length > 0 ? 'ready' : 'idle');
-        } else {
-          cuesRef.current = [];
-          windowsRef.current = [];
-          setCues([]);
-          setProcessedWindows([]);
-          setStatus('idle');
-        }
-      } catch {
+  const loadCacheForVideo = useCallback(async (targetVideo: LibraryVideo) => {
+    try {
+      const record = await captionStore.get(targetVideo.id);
+      if (videoRef.current?.id !== targetVideo.id) {
+        return;
+      }
+      if (record) {
+        cuesRef.current = record.cues;
+        windowsRef.current = record.processedWindows;
+        cachedPresetRef.current = record.modelPreset;
+        setCues(record.cues);
+        setProcessedWindows(record.processedWindows);
+        setCachedModelPreset(record.modelPreset);
+        setStatus(record.cues.length > 0 ? 'ready' : 'idle');
+      } else {
         cuesRef.current = [];
         windowsRef.current = [];
+        cachedPresetRef.current = null;
         setCues([]);
         setProcessedWindows([]);
+        setCachedModelPreset(null);
         setStatus('idle');
       }
-    },
-    [],
-  );
+    } catch {
+      cuesRef.current = [];
+      windowsRef.current = [];
+      cachedPresetRef.current = null;
+      setCues([]);
+      setProcessedWindows([]);
+      setCachedModelPreset(null);
+      setStatus('idle');
+    }
+  }, []);
 
   useEffect(() => {
     retranslateGenRef.current += 1;
     retranslateAbortRef.current?.abort();
     retranslateAbortRef.current = null;
+    isRetranslatingRef.current = false;
     setIsRetranslating(false);
+    setRetranslateProgress(null);
     setError(null);
 
     if (!video) {
       cuesRef.current = [];
       windowsRef.current = [];
+      cachedPresetRef.current = null;
       setCues([]);
       setProcessedWindows([]);
+      setCachedModelPreset(null);
       setStatus('idle');
       return;
     }
 
-    void loadCacheForVideo(video, settings.modelPreset);
-  }, [video?.id, settings.modelPreset, loadCacheForVideo]);
+    void loadCacheForVideo(video);
+  }, [video?.id, loadCacheForVideo]);
 
   // Pick up subtitle updates written by Sub Queue or card actions.
   useEffect(() => {
@@ -111,15 +126,26 @@ export function useLiveCaptions({
           ignoreNextSelfCacheEventRef.current = false;
           return;
         }
-        void loadCacheForVideo(cur, settingsRef.current.modelPreset);
+        void loadCacheForVideo(cur);
       }
     });
   }, [loadCacheForVideo]);
 
   useEffect(() => {
-    return captionWorkerClient.subscribeState((state) => {
+    const unsubState = captionWorkerClient.subscribeState((state) => {
       if (state.backend) setBackend(state.backend);
     });
+    const unsubProgress = captionWorkerClient.subscribeProgress((prog) => {
+      if (isRetranslatingRef.current) {
+        setRetranslateProgress(prog);
+      } else if (!prog) {
+        setRetranslateProgress(null);
+      }
+    });
+    return () => {
+      unsubState();
+      unsubProgress();
+    };
   }, []);
 
   useEffect(() => {
@@ -162,11 +188,15 @@ export function useLiveCaptions({
     if (!video) return;
     retranslateGenRef.current += 1;
     retranslateAbortRef.current?.abort();
+    isRetranslatingRef.current = false;
     setIsRetranslating(false);
+    setRetranslateProgress(null);
     cuesRef.current = [];
     windowsRef.current = [];
+    cachedPresetRef.current = null;
     setCues([]);
     setProcessedWindows([]);
+    setCachedModelPreset(null);
     setError(null);
     setStatus('idle');
     await captionStore.delete(video.id).catch(() => {});
@@ -185,9 +215,11 @@ export function useLiveCaptions({
     const controller = new AbortController();
     retranslateAbortRef.current = controller;
     setError(null);
+    isRetranslatingRef.current = true;
     setIsRetranslating(true);
+    setRetranslateProgress(null);
 
-    const activePreset = settingsRef.current.modelPreset;
+    const recordPreset = cachedPresetRef.current ?? settingsRef.current.modelPreset;
     const activeTranslator = settingsRef.current.translatorEngine ?? 'opus-mt';
 
     try {
@@ -225,7 +257,7 @@ export function useLiveCaptions({
 
       persistCaptions(
         curVideo.id,
-        activePreset,
+        recordPreset,
         updatedCues,
         windowsRef.current,
         durationRef.current,
@@ -240,7 +272,9 @@ export function useLiveCaptions({
       if (retranslateAbortRef.current === controller) {
         retranslateAbortRef.current = null;
       }
+      isRetranslatingRef.current = false;
       setIsRetranslating(false);
+      setRetranslateProgress(null);
     }
   }, [persistCaptions]);
 
@@ -262,10 +296,12 @@ export function useLiveCaptions({
   return {
     cues,
     activeCue,
+    cachedModelPreset,
     status,
     backend,
     error,
     isRetranslating,
+    retranslateProgress,
     processedSeconds,
     deleteVideoCaptions,
     retranslateVideoCaptions,

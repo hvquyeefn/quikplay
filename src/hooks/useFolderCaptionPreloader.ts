@@ -119,6 +119,7 @@ export function useFolderCaptionPreloader({
   const pendingAutoResumeRef = useRef(Boolean(initialQueueStateRef.current?.shouldRun));
   const mountedRef = useRef(false);
   const skipNextQueueSyncRef = useRef(false);
+  const lastLocalQueueMutationAtRef = useRef(0);
 
   const modelPresetRef = useRef(modelPreset);
   modelPresetRef.current = modelPreset;
@@ -133,13 +134,22 @@ export function useFolderCaptionPreloader({
   const onDurationKnownRef = useRef(onDurationKnown);
   onDurationKnownRef.current = onDurationKnown;
 
-  const updateQueue = useCallback((updater: (prev: CaptionQueueItem[]) => CaptionQueueItem[]) => {
-    setQueue((prev) => {
-      const next = updater(prev);
-      queueRef.current = next;
-      return next;
-    });
-  }, []);
+  const updateQueue = useCallback(
+    (
+      updater: (prev: CaptionQueueItem[]) => CaptionQueueItem[],
+      options: { fromRemote?: boolean } = {},
+    ) => {
+      if (!options.fromRemote) {
+        lastLocalQueueMutationAtRef.current = Date.now();
+      }
+      setQueue((prev) => {
+        const next = updater(prev);
+        queueRef.current = next;
+        return next;
+      });
+    },
+    [],
+  );
 
   // Persist queue + running intent across F5 reloads and across ports.
   useEffect(() => {
@@ -159,13 +169,19 @@ export function useFolderCaptionPreloader({
     mountedRef.current = true;
   }, []);
 
-  // Pull queue updates synced from another port when idle locally.
+  // Pull queue updates synced from another port only when lv:caption-queue actually changed remotely.
   useEffect(() => {
-    return subscribeRemoteDbUpdate(() => {
+    return subscribeRemoteDbUpdate((info) => {
       if (loopActiveRef.current) return;
+      if (!info.changedPrefKeys.has(CAPTION_QUEUE_KEY)) return;
+      if (Date.now() - lastLocalQueueMutationAtRef.current < 1000) return;
+
       const remoteState = loadPersistedQueueState();
+      if (JSON.stringify(remoteState.items) === JSON.stringify(queueRef.current)) {
+        return;
+      }
       skipNextQueueSyncRef.current = true;
-      updateQueue(() => remoteState.items);
+      updateQueue(() => remoteState.items, { fromRemote: true });
     });
   }, [updateQueue]);
 

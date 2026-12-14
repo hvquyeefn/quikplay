@@ -47,6 +47,8 @@ interface QueuedAsrChunkTask {
   allowSmartSplit?: boolean;
   audio: Float32Array;
   signal?: AbortSignal;
+  aborted?: boolean;
+  cleanupAbort?: () => void;
   resolve: (result: {
     segments: AsrSegment[];
     effectiveEndSec: number;
@@ -72,6 +74,8 @@ interface QueuedTranslateTask {
   texts: string[];
   contextBefore?: string[];
   signal?: AbortSignal;
+  aborted?: boolean;
+  cleanupAbort?: () => void;
   resolve: (translations: string[]) => void;
   reject: (err: Error) => void;
 }
@@ -199,16 +203,20 @@ class CaptionWorkerClient {
       this.activeAsrJobId = null;
 
       if (task?.kind === 'chunk') {
-        if (msg.type === 'ASR_RESULT') {
-          task.resolve({
-            segments: msg.segments ?? [],
-            effectiveEndSec: msg.window?.end ?? task.chunkEndSec,
-            backend: this.backend,
-          });
-        } else if (msg.type === 'CHUNK_SKIPPED') {
-          task.reject(new DOMException('Aborted', 'AbortError'));
-        } else {
-          task.reject(new Error(msg.error || 'Caption transcription failed.'));
+        task.cleanupAbort?.();
+        if (!task.aborted) {
+          if (msg.type === 'ASR_RESULT') {
+            task.resolve({
+              segments: msg.segments ?? [],
+              effectiveEndSec: msg.window?.end ?? task.chunkEndSec,
+              backend: this.backend,
+            });
+          } else if (msg.type === 'CHUNK_SKIPPED') {
+            task.aborted = true;
+            task.reject(new DOMException('Aborted', 'AbortError'));
+          } else {
+            task.reject(new Error(msg.error || 'Caption transcription failed.'));
+          }
         }
       }
       this.pumpAsrQueue();
@@ -263,12 +271,16 @@ class CaptionWorkerClient {
       this.activeTranslatorJobId = null;
 
       if (task?.kind === 'translate') {
-        if (msg.type === 'TRANSLATE_RESULT') {
-          task.resolve(msg.translations ?? []);
-        } else if (msg.type === 'TRANSLATE_SKIPPED') {
-          task.reject(new DOMException('Aborted', 'AbortError'));
-        } else {
-          task.reject(new Error(msg.error || 'Translation failed.'));
+        task.cleanupAbort?.();
+        if (!task.aborted) {
+          if (msg.type === 'TRANSLATE_RESULT') {
+            task.resolve(msg.translations ?? []);
+          } else if (msg.type === 'TRANSLATE_SKIPPED') {
+            task.aborted = true;
+            task.reject(new DOMException('Aborted', 'AbortError'));
+          } else {
+            task.reject(new Error(msg.error || 'Translation failed.'));
+          }
         }
       }
       this.pumpTranslatorQueue();
@@ -436,7 +448,7 @@ class CaptionWorkerClient {
     }
 
     return new Promise((resolve, reject) => {
-      insertByPriority(this.asrQueue, {
+      const task: QueuedAsrChunkTask = {
         kind: 'chunk',
         priority: options.priority,
         modelPreset: options.modelPreset,
@@ -448,7 +460,32 @@ class CaptionWorkerClient {
         signal: options.signal,
         resolve,
         reject,
-      });
+      };
+
+      if (options.signal) {
+        const onAbort = () => {
+          if (task.aborted) return;
+          task.aborted = true;
+          task.cleanupAbort?.();
+
+          const queuedIdx = this.asrQueue.indexOf(task);
+          if (queuedIdx >= 0) {
+            this.asrQueue.splice(queuedIdx, 1);
+          } else if (this.activeAsrTask === task) {
+            this.asrGeneration += 1;
+            this.asrWorker?.postMessage({ type: 'CANCEL', generation: this.asrGeneration });
+          }
+
+          reject(new DOMException('Aborted', 'AbortError'));
+        };
+
+        options.signal.addEventListener('abort', onAbort, { once: true });
+        task.cleanupAbort = () => {
+          options.signal?.removeEventListener('abort', onAbort);
+        };
+      }
+
+      insertByPriority(this.asrQueue, task);
       this.pumpAsrQueue();
     });
   }
@@ -472,7 +509,7 @@ class CaptionWorkerClient {
     const texts = options.segments.map((s) => s.en);
 
     const translations = await new Promise<string[]>((resolve, reject) => {
-      insertByPriority(this.translatorQueue, {
+      const task: QueuedTranslateTask = {
         kind: 'translate',
         priority: options.priority,
         engine,
@@ -481,7 +518,35 @@ class CaptionWorkerClient {
         signal: options.signal,
         resolve,
         reject,
-      });
+      };
+
+      if (options.signal) {
+        const onAbort = () => {
+          if (task.aborted) return;
+          task.aborted = true;
+          task.cleanupAbort?.();
+
+          const queuedIdx = this.translatorQueue.indexOf(task);
+          if (queuedIdx >= 0) {
+            this.translatorQueue.splice(queuedIdx, 1);
+          } else if (this.activeTranslatorTask === task) {
+            this.translatorGeneration += 1;
+            this.translatorWorker?.postMessage({
+              type: 'CANCEL',
+              generation: this.translatorGeneration,
+            });
+          }
+
+          reject(new DOMException('Aborted', 'AbortError'));
+        };
+
+        options.signal.addEventListener('abort', onAbort, { once: true });
+        task.cleanupAbort = () => {
+          options.signal?.removeEventListener('abort', onAbort);
+        };
+      }
+
+      insertByPriority(this.translatorQueue, task);
       this.pumpTranslatorQueue();
     });
 
@@ -521,6 +586,10 @@ class CaptionWorkerClient {
     const remainingAsr: QueuedAsrTask[] = [];
     for (const task of this.asrQueue) {
       if (task.priority === 'low') {
+        if (task.kind === 'chunk') {
+          task.aborted = true;
+          task.cleanupAbort?.();
+        }
         task.reject(new DOMException('Aborted', 'AbortError'));
       } else {
         remainingAsr.push(task);
@@ -528,15 +597,42 @@ class CaptionWorkerClient {
     }
     this.asrQueue = remainingAsr;
 
+    if (this.activeAsrTask?.kind === 'chunk' && this.activeAsrTask.priority === 'low' && !this.activeAsrTask.aborted) {
+      this.activeAsrTask.aborted = true;
+      this.activeAsrTask.cleanupAbort?.();
+      this.asrGeneration += 1;
+      this.asrWorker?.postMessage({ type: 'CANCEL', generation: this.asrGeneration });
+      this.activeAsrTask.reject(new DOMException('Aborted', 'AbortError'));
+    }
+
     const remainingTranslator: QueuedTranslatorTask[] = [];
     for (const task of this.translatorQueue) {
       if (task.priority === 'low') {
+        if (task.kind === 'translate') {
+          task.aborted = true;
+          task.cleanupAbort?.();
+        }
         task.reject(new DOMException('Aborted', 'AbortError'));
       } else {
         remainingTranslator.push(task);
       }
     }
     this.translatorQueue = remainingTranslator;
+
+    if (
+      this.activeTranslatorTask?.kind === 'translate' &&
+      this.activeTranslatorTask.priority === 'low' &&
+      !this.activeTranslatorTask.aborted
+    ) {
+      this.activeTranslatorTask.aborted = true;
+      this.activeTranslatorTask.cleanupAbort?.();
+      this.translatorGeneration += 1;
+      this.translatorWorker?.postMessage({
+        type: 'CANCEL',
+        generation: this.translatorGeneration,
+      });
+      this.activeTranslatorTask.reject(new DOMException('Aborted', 'AbortError'));
+    }
   }
 
   subscribeProgress(listener: (progress: CaptionModelProgress | null) => void): () => void {

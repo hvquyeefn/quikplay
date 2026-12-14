@@ -34,7 +34,11 @@ interface SharedDbPayload {
   deletedCaptions: Record<string, number>;
 }
 
-const remoteUpdateListeners = new Set<() => void>();
+export interface RemoteDbUpdateInfo {
+  changedPrefKeys: Set<string>;
+}
+
+const remoteUpdateListeners = new Set<(info: RemoteDbUpdateInfo) => void>();
 let initialized = false;
 let syncInFlight: Promise<void> | null = null;
 let pendingPatch: Partial<SharedDbPayload> = {};
@@ -170,6 +174,7 @@ async function applyRemoteToLocal(remote: SharedDbPayload): Promise<boolean> {
   }
 
   const timestamps = readPrefTimestamps();
+  const changedPrefKeys = new Set<string>();
   let prefsChanged = false;
   for (const [key, remotePref] of Object.entries(remote.prefs ?? {})) {
     try {
@@ -178,6 +183,7 @@ async function applyRemoteToLocal(remote: SharedDbPayload): Promise<boolean> {
       if (remotePref.updatedAt > localTs && remotePref.value !== localVal) {
         localStorage.setItem(key, remotePref.value);
         timestamps[key] = remotePref.updatedAt;
+        changedPrefKeys.add(key);
         prefsChanged = true;
         changed = true;
       }
@@ -190,8 +196,9 @@ async function applyRemoteToLocal(remote: SharedDbPayload): Promise<boolean> {
   }
 
   if (changed) {
+    const info: RemoteDbUpdateInfo = { changedPrefKeys };
     for (const listener of remoteUpdateListeners) {
-      listener();
+      listener(info);
     }
   }
 
@@ -322,7 +329,9 @@ export function initSharedDatabaseSync(): void {
   document.addEventListener('visibilitychange', onFocusOrVisible);
 }
 
-export function subscribeRemoteDbUpdate(listener: () => void): () => void {
+export function subscribeRemoteDbUpdate(
+  listener: (info: RemoteDbUpdateInfo) => void,
+): () => void {
   remoteUpdateListeners.add(listener);
   return () => {
     remoteUpdateListeners.delete(listener);

@@ -709,7 +709,9 @@ export function VideoPlayer({
                   captionBackend={captions.backend}
                   captionCuesCount={captions.cues.length}
                   captionProcessedSeconds={captions.processedSeconds}
+                  cachedModelPreset={captions.cachedModelPreset}
                   isRetranslating={captions.isRetranslating}
+                  retranslateProgress={captions.retranslateProgress}
                   isVideoInQueue={isVideoInQueue}
                   onPopupOpenChange={setIsControlsPopupOpen}
                   onTogglePlay={togglePlay}
