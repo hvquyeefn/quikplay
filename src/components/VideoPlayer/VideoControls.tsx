@@ -37,6 +37,7 @@ interface VideoControlsProps {
   captionCuesCount: number;
   captionProcessedSeconds: number;
   isRetranslating: boolean;
+  isVideoInQueue: boolean;
   onPopupOpenChange?: (open: boolean) => void;
   onTogglePlay: () => void;
   onSeek: (time: number) => void;
@@ -46,6 +47,7 @@ interface VideoControlsProps {
   onSizeChange: (preset: PlayerSizePreset) => void;
   onToggleCaptions: () => void;
   onUpdateCaptionSettings: (patch: Partial<CaptionSettings>) => void;
+  onQueueVideoSubtitles: () => void;
   onRetranslateCaptions: () => void;
   onResetCaptions: () => void;
   onDeleteCaptions: () => void;
@@ -82,6 +84,7 @@ export function VideoControls({
   captionCuesCount,
   captionProcessedSeconds,
   isRetranslating,
+  isVideoInQueue,
   onPopupOpenChange,
   onTogglePlay,
   onSeek,
@@ -91,6 +94,7 @@ export function VideoControls({
   onSizeChange,
   onToggleCaptions,
   onUpdateCaptionSettings,
+  onQueueVideoSubtitles,
   onRetranslateCaptions,
   onResetCaptions,
   onDeleteCaptions,
@@ -452,12 +456,12 @@ export function VideoControls({
         <button
           type="button"
           onClick={onToggleCaptions}
-          aria-label={captionSettings.enabled ? 'Disable Live Captions' : 'Enable Live Captions'}
+          aria-label={captionSettings.enabled ? 'Hide Subtitles' : 'Show Subtitles'}
           aria-pressed={captionSettings.enabled}
           title={
             shortcutHints?.toggleCaptions
-              ? `Live Captions (Việt Sub) (${shortcutHints.toggleCaptions})`
-              : 'Live Captions (Việt Sub)'
+              ? `Việt Sub (${shortcutHints.toggleCaptions})`
+              : 'Việt Sub'
           }
           className={`relative flex h-7 shrink-0 items-center justify-center rounded-md px-1.5 text-[11px] font-bold tracking-tight transition ${
             captionSettings.enabled
@@ -469,13 +473,7 @@ export function VideoControls({
           {captionSettings.enabled && (
             <span
               className={`ml-1 h-1.5 w-1.5 rounded-full ${
-                captionStatus === 'error'
-                  ? 'bg-red-400'
-                  : captionStatus === 'loading-models' ||
-                      captionStatus === 'extracting' ||
-                      captionStatus === 'transcribing'
-                    ? 'animate-pulse bg-emerald-400'
-                    : 'bg-emerald-400'
+                captionStatus === 'error' ? 'bg-red-400' : 'bg-emerald-400'
               }`}
             />
           )}
@@ -583,7 +581,7 @@ export function VideoControls({
                     onClick={() => setOptionsView('captions')}
                     className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs text-neutral-200 transition hover:bg-white/10"
                   >
-                    <span>Live Captions (VI)</span>
+                    <span>Subtitles (VI)</span>
                     <span className="flex items-center gap-1 text-neutral-400">
                       <span>
                         {captionSettings.enabled
@@ -640,7 +638,7 @@ export function VideoControls({
                       className="flex items-center gap-1 rounded-md px-1 py-0.5 text-xs text-neutral-400 transition hover:bg-white/10 hover:text-white"
                     >
                       <span aria-hidden="true">←</span>
-                      <span>Live Captions</span>
+                      <span>Subtitles (VI)</span>
                     </button>
                     {captionBackend && (
                       <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-medium uppercase text-emerald-300">
@@ -651,8 +649,12 @@ export function VideoControls({
 
                   <div className="flex items-center justify-between">
                     <div>
-                      <p className="text-xs font-medium text-neutral-100">Việt Sub (Offline AI)</p>
-                      <p className="text-[10px] text-neutral-400">English speech → Vietnamese</p>
+                      <p className="text-xs font-medium text-neutral-100">Show Subtitles</p>
+                      <p className="text-[10px] text-neutral-400">
+                        {captionCuesCount > 0
+                          ? `${captionCuesCount} lines cached`
+                          : 'Generate via Sub Queue'}
+                      </p>
                     </div>
                     <button
                       type="button"
@@ -670,6 +672,17 @@ export function VideoControls({
                       />
                     </button>
                   </div>
+
+                  {captionCuesCount === 0 && (
+                    <button
+                      type="button"
+                      disabled={isVideoInQueue}
+                      onClick={onQueueVideoSubtitles}
+                      className="w-full rounded-xl border border-emerald-500/35 bg-emerald-500/15 px-3 py-1.5 text-xs font-medium text-emerald-200 transition hover:bg-emerald-500/25 disabled:cursor-default disabled:opacity-60"
+                    >
+                      {isVideoInQueue ? 'In Sub Queue...' : '+ Add this video to Sub Queue'}
+                    </button>
+                  )}
 
                   <div>
                     <p className="mb-1 text-[11px] text-neutral-400">Display</p>

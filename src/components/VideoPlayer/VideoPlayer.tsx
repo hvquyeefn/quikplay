@@ -27,6 +27,7 @@ interface VideoPlayerProps {
   loadedProgressVideoId: string | null;
   sizeSetting: PlayerSizeSetting;
   captionSettings: CaptionSettings;
+  isVideoInQueue?: boolean;
   shortcutHints?: {
     togglePlay?: string | null;
     togglePip?: string | null;
@@ -37,6 +38,8 @@ interface VideoPlayerProps {
   onDurationKnown: (videoId: string, duration: number) => void;
   onToggleCaptions: () => void;
   onUpdateCaptionSettings: (patch: Partial<CaptionSettings>) => void;
+  onQueueVideoSubtitles?: (video: LibraryVideo) => void;
+  onResetAndQueueVideoSubtitles?: (video: LibraryVideo) => void;
   onRemoveFromSubQueue?: (videoId: string) => void;
 }
 
@@ -47,11 +50,14 @@ export function VideoPlayer({
   loadedProgressVideoId,
   sizeSetting,
   captionSettings,
+  isVideoInQueue = false,
   shortcutHints,
   onSizeChange,
   onDurationKnown,
   onToggleCaptions,
   onUpdateCaptionSettings,
+  onQueueVideoSubtitles,
+  onResetAndQueueVideoSubtitles,
   onRemoveFromSubQueue,
 }: VideoPlayerProps) {
   const {
@@ -555,16 +561,11 @@ export function VideoPlayer({
                 enabled={captionSettings.enabled && resumeChoice !== 'pending'}
                 displayMode={captionSettings.displayMode}
                 fontSize={captionSettings.fontSize}
-                modelPreset={captionSettings.modelPreset}
                 activeCue={captions.activeCue}
-                status={captions.status}
-                modelProgress={captions.modelProgress}
-                isCurrentTimePending={captions.isCurrentTimePending}
                 error={captions.error}
                 isFullscreen={isFullscreen}
                 showFsControls={showFsControls}
                 isPipActive={isPipActive}
-                onRetry={captions.retryCaptions}
               />
 
               {isFullscreen && (
@@ -709,6 +710,7 @@ export function VideoPlayer({
                   captionCuesCount={captions.cues.length}
                   captionProcessedSeconds={captions.processedSeconds}
                   isRetranslating={captions.isRetranslating}
+                  isVideoInQueue={isVideoInQueue}
                   onPopupOpenChange={setIsControlsPopupOpen}
                   onTogglePlay={togglePlay}
                   onSeek={handleSeek}
@@ -720,14 +722,17 @@ export function VideoPlayer({
                   }
                   onToggleCaptions={onToggleCaptions}
                   onUpdateCaptionSettings={onUpdateCaptionSettings}
+                  onQueueVideoSubtitles={() => {
+                    onQueueVideoSubtitles?.(video);
+                  }}
                   onRetranslateCaptions={() => {
                     void captions.retranslateVideoCaptions();
                   }}
                   onResetCaptions={() => {
-                    onRemoveFromSubQueue?.(video.id);
-                    void captions.resetVideoCaptions();
-                    if (!captionSettings.enabled) {
-                      onUpdateCaptionSettings({ enabled: true });
+                    if (onResetAndQueueVideoSubtitles) {
+                      onResetAndQueueVideoSubtitles(video);
+                    } else {
+                      void captions.deleteVideoCaptions();
                     }
                   }}
                   onDeleteCaptions={() => {

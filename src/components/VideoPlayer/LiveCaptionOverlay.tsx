@@ -1,26 +1,18 @@
 import type {
   CaptionCue,
   CaptionDisplayMode,
-  CaptionEngineStatus,
   CaptionFontSize,
-  CaptionModelProgress,
-  WhisperModelPreset,
 } from '../../types/captions';
 
 interface LiveCaptionOverlayProps {
   enabled: boolean;
   displayMode: CaptionDisplayMode;
   fontSize: CaptionFontSize;
-  modelPreset: WhisperModelPreset;
   activeCue: CaptionCue | null;
-  status: CaptionEngineStatus;
-  modelProgress: CaptionModelProgress | null;
-  isCurrentTimePending: boolean;
   error: string | null;
   isFullscreen: boolean;
   showFsControls: boolean;
   isPipActive: boolean;
-  onRetry: () => void;
 }
 
 const VI_FONT_CLASSES: Record<CaptionFontSize, string> = {
@@ -51,18 +43,13 @@ export function LiveCaptionOverlay({
   enabled,
   displayMode,
   fontSize,
-  modelPreset,
   activeCue,
-  status,
-  modelProgress,
-  isCurrentTimePending,
   error,
   isFullscreen,
   showFsControls,
   isPipActive,
-  onRetry,
 }: LiveCaptionOverlayProps) {
-  if (!enabled) return null;
+  if (!enabled || (!activeCue && !error)) return null;
 
   const positionClass = isPipActive
     ? 'bottom-2 left-2 right-2'
@@ -81,29 +68,8 @@ export function LiveCaptionOverlay({
       className={`pointer-events-none absolute z-20 flex justify-center transition-all duration-200 ${positionClass}`}
     >
       {error ? (
-        <div className="pointer-events-auto flex max-w-[90%] items-center gap-2.5 rounded-xl border border-red-500/30 bg-black/85 px-3.5 py-2 text-xs text-red-200 shadow-lg backdrop-blur-md">
+        <div className="max-w-[90%] rounded-xl border border-red-500/30 bg-black/85 px-3.5 py-2 text-xs text-red-200 shadow-lg backdrop-blur-md">
           <span className="truncate">{error}</span>
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onRetry();
-            }}
-            className="shrink-0 rounded-md bg-white/15 px-2 py-0.5 text-[11px] font-medium text-white transition hover:bg-white/25"
-          >
-            Retry
-          </button>
-        </div>
-      ) : status === 'loading-models' ? (
-        <div className="flex max-w-[90%] items-center gap-2 rounded-xl border border-white/10 bg-black/80 px-3.5 py-1.5 text-xs text-neutral-200 shadow-lg backdrop-blur-md">
-          <span className="h-3 w-3 shrink-0 animate-spin rounded-full border-2 border-neutral-500 border-t-white" />
-          <span className="truncate">
-            {modelProgress?.stage === 'asr'
-              ? `Loading Whisper (${modelPreset})${modelProgress.progress > 0 ? ` ${modelProgress.progress}%` : '...'}`
-              : modelProgress?.stage === 'translator'
-                ? `Loading EN→VI translator${modelProgress.progress > 0 ? ` ${modelProgress.progress}%` : '...'}`
-                : 'Preparing offline AI models...'}
-          </span>
         </div>
       ) : activeCue ? (
         <div className="max-w-[92%] px-2 text-center select-none">
@@ -121,11 +87,6 @@ export function LiveCaptionOverlay({
           >
             {displayMode === 'en' ? activeCue.en : activeCue.vi}
           </p>
-        </div>
-      ) : isCurrentTimePending ? (
-        <div className="flex items-center gap-2 rounded-full border border-white/10 bg-black/75 px-3 py-1 text-[11px] text-neutral-300 shadow-md backdrop-blur-md">
-          <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-400" />
-          <span>{isPipActive ? 'Translating...' : 'Listening & translating...'}</span>
         </div>
       ) : null}
     </div>

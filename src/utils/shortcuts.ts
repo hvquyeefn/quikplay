@@ -74,8 +74,8 @@ export const SHORTCUT_DEFINITIONS: ShortcutDefinition[] = [
   },
   {
     id: 'toggleCaptions',
-    label: 'Toggle Live Captions',
-    description: 'Turn English-to-Vietnamese live captions on or off.',
+    label: 'Toggle Subtitles (Việt Sub)',
+    description: 'Show or hide Vietnamese subtitles on the active player.',
     category: 'player',
     defaultKeys: ['C'],
     requiresActiveVideo: true,

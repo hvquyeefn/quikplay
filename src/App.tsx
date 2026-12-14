@@ -395,12 +395,11 @@ export default function App() {
 
   const handleResetCaptionsForVideo = useCallback(
     async (video: LibraryVideo) => {
-      const isLiveActiveOnVideo = activeVideo?.id === video.id && captionSettings.enabled;
       await captionPreloader.resetCaptionsForVideo(video, {
-        enqueue: !isLiveActiveOnVideo,
+        enqueue: true,
       });
     },
-    [activeVideo?.id, captionPreloader, captionSettings.enabled],
+    [captionPreloader],
   );
 
   const handleResetProgress = useCallback(
@@ -617,11 +616,23 @@ export default function App() {
                   loadedProgressVideoId={progress.loadedProgressVideoId}
                   sizeSetting={sizeSetting}
                   captionSettings={captionSettings}
+                  isVideoInQueue={Boolean(
+                    activeVideo && captionPreloader.queuePositionMap[activeVideo.id],
+                  )}
                   shortcutHints={shortcutHints}
                   onSizeChange={setSizeSetting}
                   onDurationKnown={handleDurationKnown}
                   onToggleCaptions={handleToggleCaptions}
                   onUpdateCaptionSettings={handleUpdateCaptionSettings}
+                  onQueueVideoSubtitles={(v) => {
+                    captionPreloader.enqueueVideo(v, { moveToFront: true });
+                    if (!captionSettings.enabled) {
+                      setCaptionSettings((prev) => ({ ...prev, enabled: true }));
+                    }
+                  }}
+                  onResetAndQueueVideoSubtitles={(v) => {
+                    void handleResetCaptionsForVideo(v);
+                  }}
                   onRemoveFromSubQueue={captionPreloader.removeFromQueue}
                 />
               </section>
