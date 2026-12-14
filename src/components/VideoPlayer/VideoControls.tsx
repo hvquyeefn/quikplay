@@ -1,4 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type {
+  CaptionDisplayMode,
+  CaptionEngineStatus,
+  CaptionFontSize,
+  CaptionSettings,
+  WhisperModelPreset,
+} from '../../types/captions';
 import type { PlayerSizePreset } from '../../types/video';
 import { formatTime } from '../../utils/format';
 import { SpeedControlPanel } from '../SpeedPopup/SpeedPopup';
@@ -7,6 +14,7 @@ interface ShortcutHints {
   togglePlay?: string | null;
   togglePip?: string | null;
   toggleFullscreen?: string | null;
+  toggleCaptions?: string | null;
 }
 
 interface VideoControlsProps {
@@ -21,6 +29,11 @@ interface VideoControlsProps {
   sizePreset: PlayerSizePreset;
   isFullscreenOverlay?: boolean;
   shortcutHints?: ShortcutHints;
+  captionSettings: CaptionSettings;
+  captionStatus: CaptionEngineStatus;
+  captionBackend: 'webgpu' | 'wasm' | null;
+  captionCuesCount: number;
+  captionProcessedSeconds: number;
   onPopupOpenChange?: (open: boolean) => void;
   onTogglePlay: () => void;
   onSeek: (time: number) => void;
@@ -28,6 +41,10 @@ interface VideoControlsProps {
   onToggleFullscreen: () => void;
   onTogglePip: () => void;
   onSizeChange: (preset: PlayerSizePreset) => void;
+  onToggleCaptions: () => void;
+  onUpdateCaptionSettings: (patch: Partial<CaptionSettings>) => void;
+  onClearCaptions: () => void;
+  onExportCaptionsSrt: () => void;
 }
 
 const SIZE_OPTIONS: { label: string; value: PlayerSizePreset }[] = [
@@ -54,6 +71,11 @@ export function VideoControls({
   sizePreset,
   isFullscreenOverlay = false,
   shortcutHints,
+  captionSettings,
+  captionStatus,
+  captionBackend,
+  captionCuesCount,
+  captionProcessedSeconds,
   onPopupOpenChange,
   onTogglePlay,
   onSeek,
@@ -61,9 +83,13 @@ export function VideoControls({
   onToggleFullscreen,
   onTogglePip,
   onSizeChange,
+  onToggleCaptions,
+  onUpdateCaptionSettings,
+  onClearCaptions,
+  onExportCaptionsSrt,
 }: VideoControlsProps) {
   const [optionsOpen, setOptionsOpen] = useState(false);
-  const [optionsView, setOptionsView] = useState<'main' | 'speed' | 'size'>('main');
+  const [optionsView, setOptionsView] = useState<'main' | 'speed' | 'size' | 'captions'>('main');
   const optionsContainerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -72,7 +98,7 @@ export function VideoControls({
 
   useEffect(() => {
     if (isFullscreen && optionsView === 'size') {
-      setOptionsView('speed');
+      setOptionsView('main');
     }
   }, [isFullscreen, optionsView]);
 
@@ -415,6 +441,38 @@ export function VideoControls({
           {formatTime(duration)}
         </span>
 
+        <button
+          type="button"
+          onClick={onToggleCaptions}
+          aria-label={captionSettings.enabled ? 'Disable Live Captions' : 'Enable Live Captions'}
+          aria-pressed={captionSettings.enabled}
+          title={
+            shortcutHints?.toggleCaptions
+              ? `Live Captions (Việt Sub) (${shortcutHints.toggleCaptions})`
+              : 'Live Captions (Việt Sub)'
+          }
+          className={`relative flex h-7 shrink-0 items-center justify-center rounded-md px-1.5 text-[11px] font-bold tracking-tight transition ${
+            captionSettings.enabled
+              ? 'bg-white/20 text-white ring-1 ring-white/25'
+              : 'text-neutral-300 hover:bg-base-800 hover:text-white'
+          }`}
+        >
+          <span>CC</span>
+          {captionSettings.enabled && (
+            <span
+              className={`ml-1 h-1.5 w-1.5 rounded-full ${
+                captionStatus === 'error'
+                  ? 'bg-red-400'
+                  : captionStatus === 'loading-models' ||
+                      captionStatus === 'extracting' ||
+                      captionStatus === 'transcribing'
+                    ? 'animate-pulse bg-emerald-400'
+                    : 'bg-emerald-400'
+              }`}
+            />
+          )}
+        </button>
+
         {isPipSupported && !isFullscreen && (
           <button
             type="button"
@@ -462,18 +520,18 @@ export function VideoControls({
           )}
         </button>
 
-        {/* Expanded options popup: Speed (this video only) & Player size (hidden in fullscreen) */}
+        {/* Expanded options popup: Speed, Live Captions & Player size */}
         <div ref={optionsContainerRef} className="relative shrink-0">
           <button
             type="button"
             onClick={() => {
-              setOptionsView(isFullscreen ? 'speed' : 'main');
+              setOptionsView('main');
               setOptionsOpen((prev) => !prev);
             }}
             aria-label="More playback options"
             aria-haspopup="dialog"
             aria-expanded={optionsOpen}
-            title={isFullscreen ? 'Playback speed' : 'Speed & player size'}
+            title={isFullscreen ? 'Playback & caption options' : 'Speed, captions & player size'}
             className={`flex h-7 w-7 items-center justify-center rounded-md transition ${
               optionsOpen
                 ? 'bg-white/15 text-white'
@@ -492,10 +550,14 @@ export function VideoControls({
               role="dialog"
               aria-label="Playback options"
               className={`absolute bottom-full right-0 z-40 mb-2 overflow-hidden rounded-2xl border border-base-700 bg-neutral-900/95 shadow-card backdrop-blur-md animate-fadeIn ${
-                optionsView === 'speed' ? 'w-80 max-w-[calc(100vw-2rem)] p-4' : 'w-56 p-1.5'
+                optionsView === 'speed'
+                  ? 'w-80 max-w-[calc(100vw-2rem)] p-4'
+                  : optionsView === 'captions'
+                    ? 'w-72 max-w-[calc(100vw-2rem)] p-3'
+                    : 'w-56 p-1.5'
               }`}
             >
-              {optionsView === 'main' && !isFullscreen && (
+              {optionsView === 'main' && (
                 <div className="flex flex-col gap-0.5">
                   <button
                     type="button"
@@ -510,35 +572,197 @@ export function VideoControls({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setOptionsView('size')}
+                    onClick={() => setOptionsView('captions')}
                     className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs text-neutral-200 transition hover:bg-white/10"
                   >
-                    <span>Player size</span>
+                    <span>Live Captions (VI)</span>
                     <span className="flex items-center gap-1 text-neutral-400">
-                      <span>{currentSizeLabel}</span>
+                      <span>
+                        {captionSettings.enabled
+                          ? captionSettings.displayMode === 'bilingual'
+                            ? 'EN+VI'
+                            : captionSettings.displayMode === 'en'
+                              ? 'EN'
+                              : 'VI'
+                          : 'Off'}
+                      </span>
                       <span aria-hidden="true">›</span>
                     </span>
                   </button>
+                  {!isFullscreen && (
+                    <button
+                      type="button"
+                      onClick={() => setOptionsView('size')}
+                      className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs text-neutral-200 transition hover:bg-white/10"
+                    >
+                      <span>Player size</span>
+                      <span className="flex items-center gap-1 text-neutral-400">
+                        <span>{currentSizeLabel}</span>
+                        <span aria-hidden="true">›</span>
+                      </span>
+                    </button>
+                  )}
                 </div>
               )}
 
               {optionsView === 'speed' && (
                 <div>
-                  {!isFullscreen && (
-                    <button
-                      type="button"
-                      onClick={() => setOptionsView('main')}
-                      className="mb-2 flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-neutral-400 transition hover:bg-white/10 hover:text-white"
-                    >
-                      <span aria-hidden="true">←</span>
-                      <span>Back</span>
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => setOptionsView('main')}
+                    className="mb-2 flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-neutral-400 transition hover:bg-white/10 hover:text-white"
+                  >
+                    <span aria-hidden="true">←</span>
+                    <span>Back</span>
+                  </button>
                   <SpeedControlPanel
                     playbackRate={playbackRate}
                     onChange={onPlaybackRateChange}
                     subtitle="Applies to this video only"
                   />
+                </div>
+              )}
+
+              {optionsView === 'captions' && (
+                <div className="flex flex-col gap-3">
+                  <div className="flex items-center justify-between border-b border-base-800 pb-2">
+                    <button
+                      type="button"
+                      onClick={() => setOptionsView('main')}
+                      className="flex items-center gap-1 rounded-md px-1 py-0.5 text-xs text-neutral-400 transition hover:bg-white/10 hover:text-white"
+                    >
+                      <span aria-hidden="true">←</span>
+                      <span>Live Captions</span>
+                    </button>
+                    {captionBackend && (
+                      <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-medium uppercase text-emerald-300">
+                        {captionBackend}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <p className="text-xs font-medium text-neutral-100">Việt Sub (Offline AI)</p>
+                      <p className="text-[10px] text-neutral-400">English speech → Vietnamese</p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={captionSettings.enabled}
+                      onClick={onToggleCaptions}
+                      className={`relative h-5 w-9 rounded-full transition ${
+                        captionSettings.enabled ? 'bg-emerald-500' : 'bg-base-700'
+                      }`}
+                    >
+                      <span
+                        className={`block h-4 w-4 rounded-full bg-white shadow transition-transform ${
+                          captionSettings.enabled ? 'translate-x-4' : 'translate-x-0.5'
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  <div>
+                    <p className="mb-1 text-[11px] text-neutral-400">Display</p>
+                    <div className="grid grid-cols-3 gap-1 rounded-xl bg-base-950/70 p-1">
+                      {(
+                        [
+                          { value: 'vi', label: 'Việt Sub' },
+                          { value: 'bilingual', label: 'EN + VI' },
+                          { value: 'en', label: 'English' },
+                        ] as { value: CaptionDisplayMode; label: string }[]
+                      ).map((opt) => (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() => onUpdateCaptionSettings({ displayMode: opt.value })}
+                          className={`rounded-lg px-2 py-1 text-[11px] font-medium transition ${
+                            captionSettings.displayMode === opt.value
+                              ? 'bg-neutral-100 text-neutral-900'
+                              : 'text-neutral-300 hover:text-white'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <p className="mb-1 text-[11px] text-neutral-400">Whisper Model</p>
+                    <div className="grid grid-cols-2 gap-1 rounded-xl bg-base-950/70 p-1">
+                      {(
+                        [
+                          { value: 'tiny.en', label: 'Fast (tiny)' },
+                          { value: 'base.en', label: 'Accurate (base)' },
+                        ] as { value: WhisperModelPreset; label: string }[]
+                      ).map((opt) => (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() => onUpdateCaptionSettings({ modelPreset: opt.value })}
+                          className={`rounded-lg px-2 py-1 text-[11px] font-medium transition ${
+                            captionSettings.modelPreset === opt.value
+                              ? 'bg-neutral-100 text-neutral-900'
+                              : 'text-neutral-300 hover:text-white'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <p className="mb-1 text-[11px] text-neutral-400">Text Size</p>
+                    <div className="grid grid-cols-3 gap-1 rounded-xl bg-base-950/70 p-1">
+                      {(
+                        [
+                          { value: 'sm', label: 'Small' },
+                          { value: 'md', label: 'Medium' },
+                          { value: 'lg', label: 'Large' },
+                        ] as { value: CaptionFontSize; label: string }[]
+                      ).map((opt) => (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() => onUpdateCaptionSettings({ fontSize: opt.value })}
+                          className={`rounded-lg px-2 py-1 text-[11px] font-medium transition ${
+                            captionSettings.fontSize === opt.value
+                              ? 'bg-neutral-100 text-neutral-900'
+                              : 'text-neutral-300 hover:text-white'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between border-t border-base-800 pt-2 text-[11px]">
+                    <span className="tabular-nums text-neutral-400">
+                      {captionCuesCount} lines · {formatTime(captionProcessedSeconds)}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={captionCuesCount === 0}
+                        onClick={onExportCaptionsSrt}
+                        className="rounded-md border border-base-700 px-2 py-0.5 text-neutral-200 transition hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        .SRT
+                      </button>
+                      <button
+                        type="button"
+                        disabled={captionCuesCount === 0 && captionProcessedSeconds === 0}
+                        onClick={onClearCaptions}
+                        className="rounded-md border border-base-700 px-2 py-0.5 text-neutral-300 transition hover:bg-red-500/20 hover:text-red-200 disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        Clear
+                      </button>
+                    </div>
+                  </div>
                 </div>
               )}
 

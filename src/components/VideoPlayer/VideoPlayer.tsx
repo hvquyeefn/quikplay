@@ -4,8 +4,11 @@ import {
   SMALL_PLAYER_WIDTH,
   type useVideoPlayer,
 } from '../../hooks/useVideoPlayer';
+import { useLiveCaptions } from '../../hooks/useLiveCaptions';
+import type { CaptionSettings } from '../../types/captions';
 import type { LibraryVideo, PlayerSizeSetting, VideoProgress } from '../../types/video';
 import { formatTime } from '../../utils/format';
+import { LiveCaptionOverlay } from './LiveCaptionOverlay';
 import { VideoControls } from './VideoControls';
 
 const SIZE_PRESET_WIDTH: Record<string, number> = {
@@ -23,13 +26,17 @@ interface VideoPlayerProps {
   savedProgress: VideoProgress | null;
   loadedProgressVideoId: string | null;
   sizeSetting: PlayerSizeSetting;
+  captionSettings: CaptionSettings;
   shortcutHints?: {
     togglePlay?: string | null;
     togglePip?: string | null;
     toggleFullscreen?: string | null;
+    toggleCaptions?: string | null;
   };
   onSizeChange: (setting: PlayerSizeSetting) => void;
   onDurationKnown: (videoId: string, duration: number) => void;
+  onToggleCaptions: () => void;
+  onUpdateCaptionSettings: (patch: Partial<CaptionSettings>) => void;
 }
 
 export function VideoPlayer({
@@ -38,9 +45,12 @@ export function VideoPlayer({
   savedProgress,
   loadedProgressVideoId,
   sizeSetting,
+  captionSettings,
   shortcutHints,
   onSizeChange,
   onDurationKnown,
+  onToggleCaptions,
+  onUpdateCaptionSettings,
 }: VideoPlayerProps) {
   const {
     videoRef,
@@ -86,6 +96,13 @@ export function VideoPlayer({
   const [showFsControls, setShowFsControls] = useState(true);
   const [isResizing, setIsResizing] = useState(false);
   const [metadataVideoId, setMetadataVideoId] = useState<string | null>(null);
+
+  const captions = useLiveCaptions({
+    video,
+    currentTime,
+    duration,
+    settings: captionSettings,
+  });
 
   // Load the selected file into the <video> element.
   useEffect(() => {
@@ -532,6 +549,22 @@ export function VideoPlayer({
                 playsInline
               />
 
+              <LiveCaptionOverlay
+                enabled={captionSettings.enabled && resumeChoice !== 'pending'}
+                displayMode={captionSettings.displayMode}
+                fontSize={captionSettings.fontSize}
+                modelPreset={captionSettings.modelPreset}
+                activeCue={captions.activeCue}
+                status={captions.status}
+                modelProgress={captions.modelProgress}
+                isCurrentTimePending={captions.isCurrentTimePending}
+                error={captions.error}
+                isFullscreen={isFullscreen}
+                showFsControls={showFsControls}
+                isPipActive={isPipActive}
+                onRetry={captions.retryCaptions}
+              />
+
               {isFullscreen && (
                 <div
                   className={`pointer-events-none absolute inset-x-0 top-0 z-10 bg-gradient-to-b from-black/75 via-black/30 to-transparent px-5 pb-8 pt-4 transition-opacity duration-200 ${
@@ -668,6 +701,11 @@ export function VideoPlayer({
                   sizePreset={sizeSetting.preset}
                   isFullscreenOverlay={isFullscreen}
                   shortcutHints={shortcutHints}
+                  captionSettings={captionSettings}
+                  captionStatus={captions.status}
+                  captionBackend={captions.backend}
+                  captionCuesCount={captions.cues.length}
+                  captionProcessedSeconds={captions.processedSeconds}
                   onPopupOpenChange={setIsControlsPopupOpen}
                   onTogglePlay={togglePlay}
                   onSeek={handleSeek}
@@ -677,6 +715,12 @@ export function VideoPlayer({
                   onSizeChange={(preset) =>
                     onSizeChange({ preset, customWidth: sizeSetting.customWidth })
                   }
+                  onToggleCaptions={onToggleCaptions}
+                  onUpdateCaptionSettings={onUpdateCaptionSettings}
+                  onClearCaptions={() => {
+                    void captions.clearVideoCaptions();
+                  }}
+                  onExportCaptionsSrt={captions.exportSrt}
                 />
               </div>
             )}

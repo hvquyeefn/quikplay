@@ -5,6 +5,7 @@ export type ShortcutActionId =
   | 'restartVideo'
   | 'toggleFullscreen'
   | 'togglePip'
+  | 'toggleCaptions'
   | 'speedDown'
   | 'speedUp'
   | 'resetSpeed'

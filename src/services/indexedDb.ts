@@ -1,12 +1,14 @@
 import type { VideoMetadata, VideoProgress, ThumbnailRecord } from '../types/video';
+import type { CaptionRecord } from '../types/captions';
 
 const DB_NAME = 'local-video-player';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 export const STORES = {
   videos: 'videos',
   progress: 'progress',
   thumbnails: 'thumbnails',
+  captions: 'captions',
   settings: 'settings',
   handles: 'handles',
 } as const;
@@ -30,6 +32,9 @@ function openDb(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(STORES.thumbnails)) {
         db.createObjectStore(STORES.thumbnails, { keyPath: 'videoId' });
+      }
+      if (!db.objectStoreNames.contains(STORES.captions)) {
+        db.createObjectStore(STORES.captions, { keyPath: 'videoId' });
       }
       if (!db.objectStoreNames.contains(STORES.settings)) {
         db.createObjectStore(STORES.settings, { keyPath: 'key' });
@@ -83,21 +88,63 @@ function clearStore(storeName: string): Promise<undefined> {
   return tx<undefined>(storeName, 'readwrite', (store) => store.clear() as unknown as IDBRequest<undefined>);
 }
 
+// ---- Mutation listeners for cross-port disk sync -------------------------
+
+export type DbMutationEvent =
+  | { store: 'videos'; op: 'put'; value: VideoMetadata }
+  | { store: 'videos'; op: 'delete'; key: string }
+  | { store: 'progress'; op: 'put'; value: VideoProgress }
+  | { store: 'progress'; op: 'delete'; key: string }
+  | { store: 'captions'; op: 'put'; value: CaptionRecord }
+  | { store: 'captions'; op: 'delete'; key: string }
+  | { store: 'settings'; op: 'put'; key: string; value: unknown };
+
+const mutationListeners = new Set<(event: DbMutationEvent) => void>();
+
+export function subscribeDbMutations(listener: (event: DbMutationEvent) => void): () => void {
+  mutationListeners.add(listener);
+  return () => {
+    mutationListeners.delete(listener);
+  };
+}
+
+function emitDbMutation(event: DbMutationEvent): void {
+  for (const listener of mutationListeners) {
+    listener(event);
+  }
+}
+
 // ---- Typed helpers -------------------------------------------------------
 
 export const videoStore = {
   getAll: () => getAll<VideoMetadata>(STORES.videos),
   get: (id: string) => get<VideoMetadata>(STORES.videos, id),
-  put: (video: VideoMetadata) => put(STORES.videos, video),
-  delete: (id: string) => del(STORES.videos, id),
+  put: async (video: VideoMetadata) => {
+    const res = await put(STORES.videos, video);
+    emitDbMutation({ store: 'videos', op: 'put', value: video });
+    return res;
+  },
+  delete: async (id: string) => {
+    const res = await del(STORES.videos, id);
+    emitDbMutation({ store: 'videos', op: 'delete', key: id });
+    return res;
+  },
   clear: () => clearStore(STORES.videos),
 };
 
 export const progressStore = {
   getAll: () => getAll<VideoProgress>(STORES.progress),
   get: (videoId: string) => get<VideoProgress>(STORES.progress, videoId),
-  put: (progress: VideoProgress) => put(STORES.progress, progress),
-  delete: (videoId: string) => del(STORES.progress, videoId),
+  put: async (progress: VideoProgress) => {
+    const res = await put(STORES.progress, progress);
+    emitDbMutation({ store: 'progress', op: 'put', value: progress });
+    return res;
+  },
+  delete: async (videoId: string) => {
+    const res = await del(STORES.progress, videoId);
+    emitDbMutation({ store: 'progress', op: 'delete', key: videoId });
+    return res;
+  },
 };
 
 export const thumbnailStore = {
@@ -107,12 +154,43 @@ export const thumbnailStore = {
   clear: () => clearStore(STORES.thumbnails),
 };
 
+export const captionStore = {
+  getAll: () => getAll<CaptionRecord>(STORES.captions),
+  get: (videoId: string) => get<CaptionRecord>(STORES.captions, videoId),
+  put: async (record: CaptionRecord) => {
+    const res = await put(STORES.captions, record);
+    emitDbMutation({ store: 'captions', op: 'put', value: record });
+    return res;
+  },
+  delete: async (videoId: string) => {
+    const res = await del(STORES.captions, videoId);
+    emitDbMutation({ store: 'captions', op: 'delete', key: videoId });
+    return res;
+  },
+  clear: () => clearStore(STORES.captions),
+};
+
 export const settingsStore = {
   get: async <T,>(key: string): Promise<T | undefined> => {
     const record = await get<{ key: string; value: T }>(STORES.settings, key);
     return record?.value;
   },
-  set: <T,>(key: string, value: T) => put(STORES.settings, { key, value }),
+  set: async <T,>(key: string, value: T) => {
+    const res = await put(STORES.settings, { key, value });
+    emitDbMutation({ store: 'settings', op: 'put', key, value });
+    return res;
+  },
+};
+
+export const rawDbStore = {
+  getAllSettings: () => getAll<{ key: string; value: unknown }>(STORES.settings),
+  putVideoQuiet: (video: VideoMetadata) => put(STORES.videos, video),
+  deleteVideoQuiet: (id: string) => del(STORES.videos, id),
+  putProgressQuiet: (progress: VideoProgress) => put(STORES.progress, progress),
+  deleteProgressQuiet: (videoId: string) => del(STORES.progress, videoId),
+  putCaptionQuiet: (record: CaptionRecord) => put(STORES.captions, record),
+  deleteCaptionQuiet: (videoId: string) => del(STORES.captions, videoId),
+  putSettingQuiet: (key: string, value: unknown) => put(STORES.settings, { key, value }),
 };
 
 export const handleStore = {
