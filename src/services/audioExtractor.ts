@@ -61,14 +61,15 @@ function mixAudioBufferToMonoSlice(
   }
 }
 
-async function resampleMonoToWhisperRate(
+const HIGHPASS_CUTOFF_HZ = 85;
+const TARGET_SPEECH_RMS = 0.075;
+const MAX_NORMALIZE_GAIN = 5.0;
+
+async function conditionAndResampleToWhisperRate(
   monoSamples: Float32Array,
   sourceSampleRate: number,
 ): Promise<Float32Array> {
   if (monoSamples.length === 0) return monoSamples;
-  if (sourceSampleRate === WHISPER_SAMPLE_RATE) {
-    return monoSamples;
-  }
 
   const targetLength = Math.max(
     1,
@@ -80,7 +81,15 @@ async function resampleMonoToWhisperRate(
 
   const source = offlineCtx.createBufferSource();
   source.buffer = srcBuffer;
-  source.connect(offlineCtx.destination);
+
+  // Remove low-frequency rumble, wind, and sub-bass hum below 85Hz before VAD/Whisper.
+  const highPass = offlineCtx.createBiquadFilter();
+  highPass.type = 'highpass';
+  highPass.frequency.value = HIGHPASS_CUTOFF_HZ;
+  highPass.Q.value = 0.707;
+
+  source.connect(highPass);
+  highPass.connect(offlineCtx.destination);
   source.start(0);
 
   const rendered = await offlineCtx.startRendering();
@@ -95,6 +104,27 @@ function computeRms(samples: Float32Array): number {
     sumSq += v * v;
   }
   return Math.sqrt(sumSq / samples.length);
+}
+
+/**
+ * Gently lifts quiet speech toward TARGET_SPEECH_RMS while soft-limiting peaks
+ * above 0.90 so whispered dialogue stays intelligible without clipping.
+ */
+function normalizeSpeechLevel(samples: Float32Array, rms: number): void {
+  if (rms < SILENCE_RMS_THRESHOLD || rms >= TARGET_SPEECH_RMS) return;
+  const gain = Math.min(MAX_NORMALIZE_GAIN, TARGET_SPEECH_RMS / rms);
+  if (gain <= 1.05) return;
+
+  for (let i = 0; i < samples.length; i++) {
+    const scaled = samples[i] * gain;
+    const abs = Math.abs(scaled);
+    if (abs <= 0.9) {
+      samples[i] = scaled;
+    } else {
+      const sign = scaled < 0 ? -1 : 1;
+      samples[i] = sign * (0.9 + 0.08 * Math.tanh((abs - 0.9) / 0.08));
+    }
+  }
 }
 
 /**
@@ -240,13 +270,17 @@ export class VideoAudioExtractor {
         };
       }
 
-      const resampled = await resampleMonoToWhisperRate(monoBuffer, sourceRate);
+      const resampled = await conditionAndResampleToWhisperRate(monoBuffer, sourceRate);
       const rms = computeRms(resampled);
+      const hasSpeechEnergy = rms >= SILENCE_RMS_THRESHOLD;
+      if (hasSpeechEnergy) {
+        normalizeSpeechLevel(resampled, rms);
+      }
       return {
         audio: resampled,
         actualStart,
         actualEnd,
-        hasSpeechEnergy: rms >= SILENCE_RMS_THRESHOLD,
+        hasSpeechEnergy,
       };
     }
 
@@ -261,13 +295,17 @@ export class VideoAudioExtractor {
         monoBuffer,
         sourceRate,
       );
-      const resampled = await resampleMonoToWhisperRate(monoBuffer, sourceRate);
+      const resampled = await conditionAndResampleToWhisperRate(monoBuffer, sourceRate);
       const rms = computeRms(resampled);
+      const hasSpeechEnergy = rms >= SILENCE_RMS_THRESHOLD;
+      if (hasSpeechEnergy) {
+        normalizeSpeechLevel(resampled, rms);
+      }
       return {
         audio: resampled,
         actualStart,
         actualEnd,
-        hasSpeechEnergy: rms >= SILENCE_RMS_THRESHOLD,
+        hasSpeechEnergy,
       };
     }
 
