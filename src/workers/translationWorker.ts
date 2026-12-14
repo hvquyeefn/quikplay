@@ -40,6 +40,7 @@ type TranslationInboundMessage = InitMessage | TranslateMessage | CancelMessage;
 
 let currentGeneration = 0;
 let activeEngine: TranslatorEngine | null = null;
+let activeTranslatorBackend: 'webgpu' | 'wasm' = 'wasm';
 let translationPipePromise: Promise<TranslationPipeline> | null = null;
 let llmPipePromise: Promise<TextGenerationPipeline> | null = null;
 let opusFallbackPromise: Promise<TranslationPipeline> | null = null;
@@ -158,11 +159,13 @@ async function getTranslationPipeline(engine: 'opus-mt' | 'nllb-600m'): Promise<
       const webgpu = await detectWebGpu();
       if (webgpu.available) {
         try {
-          return await pipeline('translation', modelId, {
+          const pipe = await pipeline('translation', modelId, {
             device: 'webgpu',
             dtype: 'q4',
             progress_callback: progressCallback,
           });
+          activeTranslatorBackend = 'webgpu';
+          return pipe;
         } catch {
           // Fall back to WASM q8/default
         }
@@ -170,16 +173,20 @@ async function getTranslationPipeline(engine: 'opus-mt' | 'nllb-600m'): Promise<
     }
 
     try {
-      return await pipeline('translation', modelId, {
+      const pipe = await pipeline('translation', modelId, {
         device: 'wasm',
         dtype: 'q8',
         progress_callback: progressCallback,
       });
+      activeTranslatorBackend = 'wasm';
+      return pipe;
     } catch {
-      return await pipeline('translation', modelId, {
+      const pipe = await pipeline('translation', modelId, {
         device: 'wasm',
         progress_callback: progressCallback,
       });
+      activeTranslatorBackend = 'wasm';
+      return pipe;
     }
   })().catch((err) => {
     translationPipePromise = null;
@@ -206,22 +213,26 @@ async function getLlmPipeline(engine: 'qwen-0.5b' | 'qwen-1.5b'): Promise<TextGe
       const candidates = webgpu.fp16 ? (['q4f16', 'q4'] as const) : (['q4'] as const);
       for (const dtype of candidates) {
         try {
-          return await pipeline('text-generation', modelId, {
+          const pipe = await pipeline('text-generation', modelId, {
             device: 'webgpu',
             dtype,
             progress_callback: progressCallback,
           });
+          activeTranslatorBackend = 'webgpu';
+          return pipe;
         } catch {
           // Try next dtype
         }
       }
     }
 
-    return await pipeline('text-generation', modelId, {
+    const pipe = await pipeline('text-generation', modelId, {
       device: 'wasm',
       dtype: 'q4',
       progress_callback: progressCallback,
     });
+    activeTranslatorBackend = 'wasm';
+    return pipe;
   })().catch((err) => {
     llmPipePromise = null;
     activeEngine = null;
@@ -264,8 +275,12 @@ function cleanVietnameseSentence(raw: string, fallbackEn: string): string {
 async function translateWithSentenceModel(
   engine: 'opus-mt' | 'nllb-600m',
   texts: string[],
-): Promise<string[]> {
+  generation: number,
+): Promise<string[] | null> {
   const translator = await getTranslationPipeline(engine);
+  if (generation < currentGeneration) {
+    return null;
+  }
   const callOptions =
     engine === 'nllb-600m'
       ? ({
@@ -306,6 +321,9 @@ async function translateWithSentenceModel(
 
   const groupInputs = groups.map((g) => g.combinedEn);
   const outputs = await translator(groupInputs, callOptions);
+  if (generation < currentGeneration) {
+    return null;
+  }
 
   const results = new Array<string>(texts.length);
   for (let gIdx = 0; gIdx < groups.length; gIdx++) {
@@ -362,8 +380,12 @@ async function translateWithContextLlm(
   engine: 'qwen-0.5b' | 'qwen-1.5b',
   texts: string[],
   contextBefore: string[],
-): Promise<string[]> {
+  generation: number,
+): Promise<string[] | null> {
   const generator = await getLlmPipeline(engine);
+  if (generation < currentGeneration) {
+    return null;
+  }
 
   // Process up to 6 cues per prompt so Qwen stays fast and never loses numbering.
   const BATCH_SIZE = 6;
@@ -371,6 +393,9 @@ async function translateWithContextLlm(
   let rollingContext = [...contextBefore].slice(-3);
 
   for (let offset = 0; offset < texts.length; offset += BATCH_SIZE) {
+    if (generation < currentGeneration) {
+      return null;
+    }
     const batch = texts.slice(offset, offset + BATCH_SIZE);
     const contextBlock =
       rollingContext.length > 0
@@ -395,6 +420,9 @@ async function translateWithContextLlm(
       do_sample: false,
       repetition_penalty: 1.15,
     });
+    if (generation < currentGeneration) {
+      return null;
+    }
 
     const first = Array.isArray(res) ? res[0] : res;
     const generatedChat = (first as { generated_text?: Message[] | string })?.generated_text;
@@ -459,7 +487,7 @@ self.addEventListener('message', (event: MessageEvent<TranslationInboundMessage>
         } else {
           await getTranslationPipeline(engine);
         }
-        self.postMessage({ type: 'TRANSLATOR_READY', engine });
+        self.postMessage({ type: 'TRANSLATOR_READY', engine, backend: activeTranslatorBackend });
       } catch (err) {
         self.postMessage({
           type: 'ERROR',
@@ -490,10 +518,20 @@ self.addEventListener('message', (event: MessageEvent<TranslationInboundMessage>
 
         const translations =
           engine === 'qwen-0.5b' || engine === 'qwen-1.5b'
-            ? await translateWithContextLlm(engine, msg.texts, msg.contextBefore ?? [])
-            : await translateWithSentenceModel(engine, msg.texts);
+            ? await translateWithContextLlm(
+                engine,
+                msg.texts,
+                msg.contextBefore ?? [],
+                msg.generation,
+              )
+            : await translateWithSentenceModel(engine, msg.texts, msg.generation);
 
-        self.postMessage({ type: 'TRANSLATOR_READY', engine });
+        if (translations === null || msg.generation < currentGeneration) {
+          self.postMessage({ type: 'TRANSLATE_SKIPPED', jobId: msg.jobId });
+          return;
+        }
+
+        self.postMessage({ type: 'TRANSLATOR_READY', engine, backend: activeTranslatorBackend });
         self.postMessage({
           type: 'TRANSLATE_RESULT',
           jobId: msg.jobId,

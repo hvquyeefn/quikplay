@@ -24,6 +24,7 @@ interface AsrOutboundMessage {
 interface TranslatorOutboundMessage {
   type: 'MODEL_PROGRESS' | 'TRANSLATOR_READY' | 'TRANSLATE_RESULT' | 'TRANSLATE_SKIPPED' | 'TRANSLATE_ERROR' | 'ERROR';
   data?: CaptionModelProgress;
+  backend?: 'webgpu' | 'wasm';
   jobId?: number;
   translations?: string[];
   error?: string;
@@ -116,10 +117,15 @@ class CaptionWorkerClient {
   private asrReady = false;
   private translatorReady = false;
   private backend: 'webgpu' | 'wasm' | null = null;
+  private translatorBackend: 'webgpu' | 'wasm' | null = null;
 
   private progressListeners = new Set<(progress: CaptionModelProgress | null) => void>();
   private stateListeners = new Set<
-    (state: { modelsReady: boolean; backend: 'webgpu' | 'wasm' | null }) => void
+    (state: {
+      modelsReady: boolean;
+      backend: 'webgpu' | 'wasm' | null;
+      translatorBackend: 'webgpu' | 'wasm' | null;
+    }) => void
   >();
   private cacheListeners = new Set<(videoId: string) => void>();
 
@@ -152,7 +158,7 @@ class CaptionWorkerClient {
       }
     }
     for (const listener of this.stateListeners) {
-      listener({ modelsReady, backend: this.backend });
+      listener({ modelsReady, backend: this.backend, translatorBackend: this.translatorBackend });
     }
   }
 
@@ -235,6 +241,7 @@ class CaptionWorkerClient {
 
     if (msg.type === 'TRANSLATOR_READY') {
       this.translatorReady = true;
+      if (msg.backend) this.translatorBackend = msg.backend;
       this.notifyState();
       if (this.activeTranslatorTask?.kind === 'init') {
         const done = this.activeTranslatorTask;
@@ -390,6 +397,10 @@ class CaptionWorkerClient {
 
   getBackend(): 'webgpu' | 'wasm' | null {
     return this.backend;
+  }
+
+  getTranslatorBackend(): 'webgpu' | 'wasm' | null {
+    return this.translatorBackend;
   }
 
   async initModels(
@@ -643,7 +654,11 @@ class CaptionWorkerClient {
   }
 
   subscribeState(
-    listener: (state: { modelsReady: boolean; backend: 'webgpu' | 'wasm' | null }) => void,
+    listener: (state: {
+      modelsReady: boolean;
+      backend: 'webgpu' | 'wasm' | null;
+      translatorBackend: 'webgpu' | 'wasm' | null;
+    }) => void,
   ): () => void {
     this.stateListeners.add(listener);
     return () => {
