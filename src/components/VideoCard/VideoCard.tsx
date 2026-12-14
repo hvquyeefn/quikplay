@@ -1,24 +1,33 @@
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { useVideoPreview } from '../../hooks/useVideoPreview';
+import type { VideoCaptionSummary } from '../../types/captions';
 import type { LibraryVideo } from '../../types/video';
 import { formatTime } from '../../utils/format';
 
 interface VideoCardProps {
   video: LibraryVideo;
   isActive: boolean;
+  captionSummary?: VideoCaptionSummary;
+  isPreloadingCaptions?: boolean;
+  preloadingPct?: number;
   onSelect: (video: LibraryVideo) => void;
   onResetProgress: (videoId: string) => void;
   onToggleWatchedFull: (video: LibraryVideo) => void;
   onRequestDelete: (video: LibraryVideo) => void;
+  onPreloadCaptions: (video: LibraryVideo) => void;
 }
 
 export function VideoCard({
   video,
   isActive,
+  captionSummary,
+  isPreloadingCaptions = false,
+  preloadingPct = 0,
   onSelect,
   onResetProgress,
   onToggleWatchedFull,
   onRequestDelete,
+  onPreloadCaptions,
 }: VideoCardProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuContainerRef = useRef<HTMLDivElement>(null);
@@ -264,6 +273,26 @@ export function VideoCard({
           <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-neutral-500">
             <span>{status}</span>
             {progressPct > 0 && <span>· {Math.round(progressPct)}%</span>}
+            {isPreloadingCaptions ? (
+              <span className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
+                VI {preloadingPct}%
+              </span>
+            ) : captionSummary?.completed ? (
+              <span
+                title={`${captionSummary.cuesCount} Việt Sub lines cached`}
+                className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300"
+              >
+                VI ✓
+              </span>
+            ) : captionSummary && captionSummary.processedSeconds > 0 ? (
+              <span
+                title={`${captionSummary.cuesCount} Việt Sub lines cached`}
+                className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-medium text-neutral-300"
+              >
+                VI {formatTime(captionSummary.processedSeconds)}
+              </span>
+            ) : null}
           </div>
         </button>
 
@@ -319,6 +348,21 @@ export function VideoCard({
                 </span>
                 <span>{watchedFull ? 'Unmark watched' : 'Mark as watched'}</span>
               </button>
+
+              {!captionSummary?.completed && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onPreloadCaptions(video);
+                  }}
+                  className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-neutral-200 transition hover:bg-base-800"
+                >
+                  <span aria-hidden="true">CC</span>
+                  <span>Preload Việt Sub</span>
+                </button>
+              )}
 
               {(progressPct > 0 || video.progress?.completed) && (
                 <button
