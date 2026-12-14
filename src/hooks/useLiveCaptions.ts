@@ -310,6 +310,7 @@ export function useLiveCaptions({
           const res = await captionWorkerClient.processChunk({
             priority: 'high',
             modelPreset: activePreset,
+            numBeams: settingsRef.current.numBeams,
             chunkStartSec: nextWin.start,
             chunkEndSec: nextWin.end,
             audio: extracted.audio,

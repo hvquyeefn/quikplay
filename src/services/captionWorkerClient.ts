@@ -1,4 +1,5 @@
 import type {
+  CaptionBeamSize,
   CaptionCue,
   CaptionModelProgress,
   CaptionWindow,
@@ -39,6 +40,7 @@ interface QueuedAsrChunkTask {
   kind: 'chunk';
   priority: WorkerPriority;
   modelPreset: WhisperModelPreset;
+  numBeams?: CaptionBeamSize;
   chunkStartSec: number;
   chunkEndSec: number;
   allowSmartSplit?: boolean;
@@ -306,6 +308,7 @@ class CaptionWorkerClient {
           jobId,
           generation: this.asrGeneration,
           modelPreset: next.modelPreset,
+          numBeams: next.numBeams,
           chunkStartSec: next.chunkStartSec,
           chunkEndSec: next.chunkEndSec,
           allowSmartSplit: next.allowSmartSplit,
@@ -396,6 +399,7 @@ class CaptionWorkerClient {
   transcribeChunk(options: {
     priority: WorkerPriority;
     modelPreset: WhisperModelPreset;
+    numBeams?: CaptionBeamSize;
     chunkStartSec: number;
     chunkEndSec: number;
     allowSmartSplit?: boolean;
@@ -415,6 +419,7 @@ class CaptionWorkerClient {
         kind: 'chunk',
         priority: options.priority,
         modelPreset: options.modelPreset,
+        numBeams: options.numBeams,
         chunkStartSec: options.chunkStartSec,
         chunkEndSec: options.chunkEndSec,
         allowSmartSplit: options.allowSmartSplit,
@@ -465,6 +470,7 @@ class CaptionWorkerClient {
   async processChunk(options: {
     priority: WorkerPriority;
     modelPreset: WhisperModelPreset;
+    numBeams?: CaptionBeamSize;
     chunkStartSec: number;
     chunkEndSec: number;
     audio: Float32Array;

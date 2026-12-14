@@ -1,14 +1,22 @@
 export type CaptionDisplayMode = 'vi' | 'bilingual' | 'en';
 
-export type WhisperModelPreset = 'tiny.en' | 'base.en' | 'small.en';
+export type WhisperModelPreset =
+  | 'tiny.en'
+  | 'base.en'
+  | 'small.en'
+  | 'distil-small.en'
+  | 'large-v3-turbo';
 
 export type CaptionFontSize = 'sm' | 'md' | 'lg';
+
+export type CaptionBeamSize = 1 | 2 | 4;
 
 export interface CaptionSettings {
   enabled: boolean;
   displayMode: CaptionDisplayMode;
   modelPreset: WhisperModelPreset;
   fontSize: CaptionFontSize;
+  numBeams?: CaptionBeamSize;
 }
 
 export interface CaptionCue {

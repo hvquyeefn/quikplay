@@ -4,6 +4,7 @@ import { captionWorkerClient } from '../services/captionWorkerClient';
 import { captionStore } from '../services/indexedDb';
 import { saveSyncedPref, subscribeRemoteDbUpdate } from '../services/sharedDbSync';
 import type {
+  CaptionBeamSize,
   CaptionCue,
   CaptionModelProgress,
   CaptionQueueItem,
@@ -80,6 +81,7 @@ interface UseFolderCaptionPreloaderOptions {
   allVideos: LibraryVideo[];
   isScanning: boolean;
   modelPreset: WhisperModelPreset;
+  numBeams?: CaptionBeamSize;
   onDurationKnown?: (videoId: string, duration: number) => void;
 }
 
@@ -88,6 +90,7 @@ export function useFolderCaptionPreloader({
   allVideos,
   isScanning,
   modelPreset,
+  numBeams,
   onDurationKnown,
 }: UseFolderCaptionPreloaderOptions) {
   const initialQueueStateRef = useRef<PersistedQueuePayload | null>(null);
@@ -116,6 +119,8 @@ export function useFolderCaptionPreloader({
 
   const modelPresetRef = useRef(modelPreset);
   modelPresetRef.current = modelPreset;
+  const numBeamsRef = useRef(numBeams);
+  numBeamsRef.current = numBeams;
   const videosRef = useRef(videos);
   videosRef.current = videos;
   const allVideosRef = useRef(allVideos);
@@ -367,6 +372,7 @@ export function useFolderCaptionPreloader({
               const asrResult = await captionWorkerClient.transcribeChunk({
                 priority: 'low',
                 modelPreset: activePreset,
+                numBeams: numBeamsRef.current,
                 chunkStartSec: segStart,
                 chunkEndSec: chunkEnd,
                 allowSmartSplit: nextRange.canSplit,

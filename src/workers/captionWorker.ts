@@ -8,7 +8,7 @@ import {
   type PretrainedConfig,
   type ProgressInfo,
 } from '@huggingface/transformers';
-import type { CaptionModelProgress, WhisperModelPreset } from '../types/captions';
+import type { CaptionBeamSize, CaptionModelProgress, WhisperModelPreset } from '../types/captions';
 
 env.allowLocalModels = false;
 
@@ -16,6 +16,8 @@ const WHISPER_MODEL_IDS: Record<WhisperModelPreset, string> = {
   'tiny.en': 'onnx-community/whisper-tiny.en',
   'base.en': 'onnx-community/whisper-base.en',
   'small.en': 'onnx-community/whisper-small.en',
+  'distil-small.en': 'onnx-community/distil-small.en',
+  'large-v3-turbo': 'onnx-community/whisper-large-v3-turbo',
 };
 
 const VAD_MODEL_ID = 'onnx-community/silero-vad';
@@ -42,6 +44,7 @@ interface ProcessChunkMessage {
   jobId: number;
   generation: number;
   modelPreset: WhisperModelPreset;
+  numBeams?: CaptionBeamSize;
   chunkStartSec: number;
   chunkEndSec: number;
   allowSmartSplit?: boolean;
@@ -102,16 +105,18 @@ function createProgressTracker() {
   };
 }
 
-async function detectWebGpu(): Promise<boolean> {
+async function detectWebGpu(): Promise<{ available: boolean; fp16: boolean }> {
   try {
     const nav = self.navigator as Navigator & {
-      gpu?: { requestAdapter: () => Promise<unknown | null> };
+      gpu?: { requestAdapter: () => Promise<{ features?: { has?: (name: string) => boolean } } | null> };
     };
-    if (!nav?.gpu) return false;
+    if (!nav?.gpu) return { available: false, fp16: false };
     const adapter = await nav.gpu.requestAdapter();
-    return Boolean(adapter);
+    if (!adapter) return { available: false, fp16: false };
+    const fp16 = Boolean(adapter.features?.has?.('shader-f16'));
+    return { available: true, fp16 };
   } catch {
-    return false;
+    return { available: false, fp16: false };
   }
 }
 
@@ -137,18 +142,20 @@ async function getAsrPipeline(
   const progressCallback = createProgressTracker();
 
   asrPipelinePromise = (async () => {
-    const webgpuAvailable = await detectWebGpu();
-    if (webgpuAvailable) {
-      const preferredDecoderDtype = preset === 'tiny.en' ? 'q4' : 'q8';
+    const webgpu = await detectWebGpu();
+    if (webgpu.available) {
+      const encoderDtype = preset === 'large-v3-turbo' && webgpu.fp16 ? 'fp16' : 'fp32';
       const dtypeCandidates =
-        preferredDecoderDtype === 'q8' ? (['q8', 'q4'] as const) : (['q4'] as const);
+        preset === 'base.en' || preset === 'small.en' || preset === 'distil-small.en'
+          ? (['q8', 'q4'] as const)
+          : (['q4'] as const);
 
       for (const decoderDtype of dtypeCandidates) {
         try {
           const pipe = await pipeline('automatic-speech-recognition', modelId, {
             device: 'webgpu',
             dtype: {
-              encoder_model: 'fp32',
+              encoder_model: encoderDtype,
               decoder_model_merged: decoderDtype,
             },
             progress_callback: progressCallback,
@@ -161,9 +168,10 @@ async function getAsrPipeline(
       }
     }
 
+    const wasmDtype = preset === 'large-v3-turbo' ? 'q4' : 'q8';
     const wasmPipe = await pipeline('automatic-speech-recognition', modelId, {
       device: 'wasm',
-      dtype: 'q8',
+      dtype: wasmDtype,
       progress_callback: progressCallback,
     });
     activeAsrBackend = 'wasm';
@@ -413,13 +421,20 @@ self.addEventListener('message', (event: MessageEvent<WorkerInboundMessage>) => 
         }
 
         const segments: AsrSegment[] = [];
+        const resolvedBeams = Math.max(
+          1,
+          Math.min(5, msg.numBeams ?? (msg.modelPreset === 'tiny.en' ? 1 : 2)),
+        );
         const asrGenerationOptions = {
           return_timestamps: true as const,
           chunk_length_s: 30,
           stride_length_s: 5,
           no_repeat_ngram_size: 3,
           repetition_penalty: 1.15,
-          ...(msg.modelPreset !== 'tiny.en' ? { num_beams: 2 } : {}),
+          num_beams: resolvedBeams,
+          ...(msg.modelPreset === 'large-v3-turbo'
+            ? { language: 'english', task: 'transcribe' }
+            : {}),
         };
 
         for (const span of spansToTranscribe) {

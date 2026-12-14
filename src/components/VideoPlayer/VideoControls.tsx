@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
+  CaptionBeamSize,
   CaptionDisplayMode,
   CaptionEngineStatus,
   CaptionFontSize,
@@ -693,19 +694,23 @@ export function VideoControls({
 
                   <div>
                     <p className="mb-1 text-[11px] text-neutral-400">Whisper Model</p>
-                    <div className="grid grid-cols-3 gap-1 rounded-xl bg-base-950/70 p-1">
+                    <div className="grid grid-cols-2 gap-1 rounded-xl bg-base-950/70 p-1">
                       {(
                         [
-                          { value: 'tiny.en', label: 'Fast (tiny)' },
-                          { value: 'base.en', label: 'Balanced (base)' },
-                          { value: 'small.en', label: 'Best (small)' },
+                          { value: 'tiny.en', label: 'Fast (tiny.en)' },
+                          { value: 'base.en', label: 'Balanced (base.en)' },
+                          { value: 'small.en', label: 'Accurate (small.en)' },
+                          { value: 'distil-small.en', label: 'Distil (distil-small)' },
+                          { value: 'large-v3-turbo', label: 'Ultra (large-v3-turbo)' },
                         ] as { value: WhisperModelPreset; label: string }[]
                       ).map((opt) => (
                         <button
                           key={opt.value}
                           type="button"
                           onClick={() => onUpdateCaptionSettings({ modelPreset: opt.value })}
-                          className={`rounded-lg px-1.5 py-1 text-[10px] font-medium transition ${
+                          className={`rounded-lg px-2 py-1 text-[10px] font-medium transition ${
+                            opt.value === 'large-v3-turbo' ? 'col-span-2' : ''
+                          } ${
                             captionSettings.modelPreset === opt.value
                               ? 'bg-neutral-100 text-neutral-900'
                               : 'text-neutral-300 hover:text-white'
@@ -714,6 +719,37 @@ export function VideoControls({
                           {opt.label}
                         </button>
                       ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <p className="mb-1 text-[11px] text-neutral-400">Beam Search</p>
+                    <div className="grid grid-cols-3 gap-1 rounded-xl bg-base-950/70 p-1">
+                      {(
+                        [
+                          { value: 1, label: '1x Fast' },
+                          { value: 2, label: '2x Balanced' },
+                          { value: 4, label: '4x Best' },
+                        ] as { value: CaptionBeamSize; label: string }[]
+                      ).map((opt) => {
+                        const activeBeams =
+                          captionSettings.numBeams ??
+                          (captionSettings.modelPreset === 'tiny.en' ? 1 : 2);
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() => onUpdateCaptionSettings({ numBeams: opt.value })}
+                            className={`rounded-lg px-1.5 py-1 text-[10px] font-medium transition ${
+                              activeBeams === opt.value
+                                ? 'bg-neutral-100 text-neutral-900'
+                                : 'text-neutral-300 hover:text-white'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
 

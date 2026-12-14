@@ -40,6 +40,7 @@ const DEFAULT_CAPTION_SETTINGS: CaptionSettings = {
   displayMode: 'vi',
   modelPreset: 'tiny.en',
   fontSize: 'md',
+  numBeams: 2,
 };
 
 function loadCaptionSettings(): CaptionSettings {
@@ -56,13 +57,19 @@ function loadCaptionSettings(): CaptionSettings {
         modelPreset:
           parsed.modelPreset === 'tiny.en' ||
           parsed.modelPreset === 'base.en' ||
-          parsed.modelPreset === 'small.en'
+          parsed.modelPreset === 'small.en' ||
+          parsed.modelPreset === 'distil-small.en' ||
+          parsed.modelPreset === 'large-v3-turbo'
             ? parsed.modelPreset
             : DEFAULT_CAPTION_SETTINGS.modelPreset,
         fontSize:
           parsed.fontSize === 'sm' || parsed.fontSize === 'md' || parsed.fontSize === 'lg'
             ? parsed.fontSize
             : DEFAULT_CAPTION_SETTINGS.fontSize,
+        numBeams:
+          parsed.numBeams === 1 || parsed.numBeams === 2 || parsed.numBeams === 4
+            ? parsed.numBeams
+            : DEFAULT_CAPTION_SETTINGS.numBeams,
       };
     }
   } catch {
@@ -363,6 +370,7 @@ export default function App() {
     allVideos: library.allVideos,
     isScanning: library.isScanning,
     modelPreset: captionSettings.modelPreset,
+    numBeams: captionSettings.numBeams,
     onDurationKnown: handleDurationKnown,
   });
 
