@@ -1,24 +1,35 @@
 import {
   env,
   pipeline,
+  type Message,
   type ProgressInfo,
+  type TextGenerationPipeline,
   type TranslationPipeline,
 } from '@huggingface/transformers';
-import type { CaptionModelProgress } from '../types/captions';
+import type { CaptionModelProgress, TranslatorEngine } from '../types/captions';
 
 env.allowLocalModels = false;
 
-const TRANSLATOR_MODEL_ID = 'Xenova/opus-mt-en-vi';
+type OfflineTranslatorEngine = Exclude<TranslatorEngine, 'gemini'>;
+
+const MODEL_IDS: Record<OfflineTranslatorEngine, string> = {
+  'opus-mt': 'Xenova/opus-mt-en-vi',
+  'nllb-600m': 'Xenova/nllb-200-distilled-600M',
+  'qwen-1.5b': 'onnx-community/Qwen2.5-1.5B-Instruct',
+};
 
 interface InitMessage {
   type: 'INIT';
+  engine?: OfflineTranslatorEngine;
 }
 
 interface TranslateMessage {
   type: 'TRANSLATE';
   jobId: number;
   generation: number;
+  engine?: OfflineTranslatorEngine;
   texts: string[];
+  contextBefore?: string[];
 }
 
 interface CancelMessage {
@@ -29,7 +40,10 @@ interface CancelMessage {
 type TranslationInboundMessage = InitMessage | TranslateMessage | CancelMessage;
 
 let currentGeneration = 0;
-let translatorPipelinePromise: Promise<TranslationPipeline> | null = null;
+let activeEngine: OfflineTranslatorEngine | null = null;
+let translationPipePromise: Promise<TranslationPipeline> | null = null;
+let llmPipePromise: Promise<TextGenerationPipeline> | null = null;
+let opusFallbackPromise: Promise<TranslationPipeline> | null = null;
 
 function createProgressTracker() {
   const files = new Map<string, { loaded: number; total: number }>();
@@ -72,32 +86,150 @@ function createProgressTracker() {
   };
 }
 
-async function getTranslatorPipeline(): Promise<TranslationPipeline> {
-  if (translatorPipelinePromise) {
-    return translatorPipelinePromise;
+async function detectWebGpu(): Promise<{ available: boolean; fp16: boolean }> {
+  try {
+    const nav = self.navigator as Navigator & {
+      gpu?: { requestAdapter: () => Promise<{ features?: { has?: (name: string) => boolean } } | null> };
+    };
+    if (!nav?.gpu) return { available: false, fp16: false };
+    const adapter = await nav.gpu.requestAdapter();
+    if (!adapter) return { available: false, fp16: false };
+    return {
+      available: true,
+      fp16: Boolean(adapter.features?.has?.('shader-f16')),
+    };
+  } catch {
+    return { available: false, fp16: false };
+  }
+}
+
+async function disposeActivePipelines(): Promise<void> {
+  if (translationPipePromise) {
+    try {
+      const p = await translationPipePromise;
+      await p.dispose();
+    } catch {
+      // ignore
+    }
+    translationPipePromise = null;
+  }
+  if (llmPipePromise) {
+    try {
+      const p = await llmPipePromise;
+      await p.dispose();
+    } catch {
+      // ignore
+    }
+    llmPipePromise = null;
+  }
+}
+
+async function getOpusFallback(): Promise<TranslationPipeline> {
+  if (opusFallbackPromise) return opusFallbackPromise;
+  opusFallbackPromise = (async () => {
+    try {
+      return await pipeline('translation', MODEL_IDS['opus-mt'], {
+        device: 'wasm',
+        dtype: 'q8',
+      });
+    } catch {
+      return await pipeline('translation', MODEL_IDS['opus-mt'], {
+        device: 'wasm',
+      });
+    }
+  })().catch((err) => {
+    opusFallbackPromise = null;
+    throw err;
+  });
+  return opusFallbackPromise;
+}
+
+async function getTranslationPipeline(engine: 'opus-mt' | 'nllb-600m'): Promise<TranslationPipeline> {
+  if (translationPipePromise && activeEngine === engine) {
+    return translationPipePromise;
   }
 
+  await disposeActivePipelines();
+  activeEngine = engine;
+  const modelId = MODEL_IDS[engine];
   const progressCallback = createProgressTracker();
 
-  translatorPipelinePromise = (async () => {
+  translationPipePromise = (async () => {
+    if (engine === 'nllb-600m') {
+      const webgpu = await detectWebGpu();
+      if (webgpu.available) {
+        try {
+          return await pipeline('translation', modelId, {
+            device: 'webgpu',
+            dtype: 'q4',
+            progress_callback: progressCallback,
+          });
+        } catch {
+          // Fall back to WASM q8/default
+        }
+      }
+    }
+
     try {
-      return await pipeline('translation', TRANSLATOR_MODEL_ID, {
+      return await pipeline('translation', modelId, {
         device: 'wasm',
         dtype: 'q8',
         progress_callback: progressCallback,
       });
     } catch {
-      return await pipeline('translation', TRANSLATOR_MODEL_ID, {
+      return await pipeline('translation', modelId, {
         device: 'wasm',
         progress_callback: progressCallback,
       });
     }
   })().catch((err) => {
-    translatorPipelinePromise = null;
+    translationPipePromise = null;
+    activeEngine = null;
     throw err;
   });
 
-  return translatorPipelinePromise;
+  return translationPipePromise;
+}
+
+async function getLlmPipeline(): Promise<TextGenerationPipeline> {
+  if (llmPipePromise && activeEngine === 'qwen-1.5b') {
+    return llmPipePromise;
+  }
+
+  await disposeActivePipelines();
+  activeEngine = 'qwen-1.5b';
+  const modelId = MODEL_IDS['qwen-1.5b'];
+  const progressCallback = createProgressTracker();
+
+  llmPipePromise = (async () => {
+    const webgpu = await detectWebGpu();
+    if (webgpu.available) {
+      const candidates = webgpu.fp16 ? (['q4f16', 'q4'] as const) : (['q4'] as const);
+      for (const dtype of candidates) {
+        try {
+          return await pipeline('text-generation', modelId, {
+            device: 'webgpu',
+            dtype,
+            progress_callback: progressCallback,
+          });
+        } catch {
+          // Try next dtype
+        }
+      }
+    }
+
+    return await pipeline('text-generation', modelId, {
+      device: 'wasm',
+      dtype: 'q4',
+      progress_callback: progressCallback,
+    });
+  })().catch((err) => {
+    llmPipePromise = null;
+    activeEngine = null;
+    throw err;
+  });
+
+  return llmPipePromise;
 }
 
 function hasExcessiveRepetition(text: string): boolean {
@@ -106,16 +238,206 @@ function hasExcessiveRepetition(text: string): boolean {
   return false;
 }
 
-function cleanTranslatedText(raw: string, fallbackEn: string): string {
+function cleanVietnameseSentence(raw: string, fallbackEn: string): string {
   const cleaned = raw
     .replace(/[♪♫🎵]+/g, ' ')
+    .replace(/^\s*[-–—]+\s*/, '')
+    .replace(/\s+([.,!?;:])/g, '$1')
     .replace(/\s+/g, ' ')
-    .replace(/^[.\-–—\s]+/, '')
+    .replace(/^[.\s]+/, '')
     .trim();
+
   if (!cleaned) return fallbackEn;
   if (hasExcessiveRepetition(cleaned)) return fallbackEn;
+
   const deduped = cleaned.replace(/(\b[\p{L}\p{N}]+\b[.,!?]*)(?:\s+\1){2,}/giu, '$1').trim();
-  return deduped || fallbackEn;
+  if (!deduped) return fallbackEn;
+
+  // Capitalize first letter if lowercase after trimming artifacts.
+  return deduped.charAt(0).toUpperCase() + deduped.slice(1);
+}
+
+/**
+ * Joins split sentence fragments across adjacent cues when translating with
+ * sentence-level models (OPUS-MT / NLLB) so clauses get translated together,
+ * then splits the Vietnamese result proportionally back onto the cues.
+ */
+async function translateWithSentenceModel(
+  engine: 'opus-mt' | 'nllb-600m',
+  texts: string[],
+): Promise<string[]> {
+  const translator = await getTranslationPipeline(engine);
+  const callOptions =
+    engine === 'nllb-600m'
+      ? ({
+          src_lang: 'eng_Latn',
+          tgt_lang: 'vie_Latn',
+          no_repeat_ngram_size: 3,
+          repetition_penalty: 1.2,
+          max_new_tokens: 128,
+        } as Record<string, unknown>)
+      : {
+          no_repeat_ngram_size: 3,
+          repetition_penalty: 1.25,
+          max_new_tokens: 96,
+        };
+
+  // Group incomplete adjacent cues (max 2 cues per group) to preserve cross-cue grammar.
+  interface Group {
+    indices: number[];
+    combinedEn: string;
+  }
+  const groups: Group[] = [];
+  for (let i = 0; i < texts.length; i++) {
+    const cur = texts[i];
+    const prevGroup = groups[groups.length - 1];
+    const prevIncomplete =
+      prevGroup &&
+      prevGroup.indices.length === 1 &&
+      !/[.!?…]$/.test(prevGroup.combinedEn.trim()) &&
+      prevGroup.combinedEn.length + cur.length < 140;
+
+    if (prevIncomplete) {
+      prevGroup.indices.push(i);
+      prevGroup.combinedEn = `${prevGroup.combinedEn} ${cur}`;
+    } else {
+      groups.push({ indices: [i], combinedEn: cur });
+    }
+  }
+
+  const groupInputs = groups.map((g) => g.combinedEn);
+  const outputs = await translator(groupInputs, callOptions);
+
+  const results = new Array<string>(texts.length);
+  for (let gIdx = 0; gIdx < groups.length; gIdx++) {
+    const group = groups[gIdx];
+    const rawVi = outputs[gIdx]?.translation_text ?? '';
+    const cleaned = cleanVietnameseSentence(rawVi, group.combinedEn);
+
+    if (group.indices.length === 1) {
+      results[group.indices[0]] = cleaned;
+      continue;
+    }
+
+    // Split joined Vietnamese translation proportionally at nearest word boundary.
+    const idxA = group.indices[0];
+    const idxB = group.indices[1];
+    const ratio = texts[idxA].length / Math.max(1, texts[idxA].length + texts[idxB].length);
+    const words = cleaned.split(/\s+/);
+    if (words.length < 4) {
+      results[idxA] = cleaned;
+      results[idxB] = cleaned;
+    } else {
+      const splitWordIdx = Math.max(
+        1,
+        Math.min(words.length - 1, Math.round(words.length * ratio)),
+      );
+      results[idxA] = words.slice(0, splitWordIdx).join(' ');
+      results[idxB] = words.slice(splitWordIdx).join(' ');
+    }
+  }
+
+  return results;
+}
+
+function parseNumberedTranslations(rawResponse: string, expectedCount: number): Array<string | null> {
+  const results = new Array<string | null>(expectedCount).fill(null);
+  const lines = rawResponse
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  for (const line of lines) {
+    const match = /^\[?(\d{1,3})\]?\s*[:.\-)]\s*(.+)$/.exec(line);
+    if (match) {
+      const num = Number(match[1]);
+      if (num >= 1 && num <= expectedCount) {
+        results[num - 1] = match[2].trim();
+      }
+    }
+  }
+  return results;
+}
+
+async function translateWithContextLlm(
+  texts: string[],
+  contextBefore: string[],
+): Promise<string[]> {
+  const generator = await getLlmPipeline();
+
+  // Process up to 6 cues per prompt so Qwen stays fast and never loses numbering.
+  const BATCH_SIZE = 6;
+  const output: string[] = [];
+  let rollingContext = [...contextBefore].slice(-2);
+
+  for (let offset = 0; offset < texts.length; offset += BATCH_SIZE) {
+    const batch = texts.slice(offset, offset + BATCH_SIZE);
+    const contextBlock =
+      rollingContext.length > 0
+        ? `Previous context (do NOT translate):\n${rollingContext.map((c) => `- ${c}`).join('\n')}\n\n`
+        : '';
+
+    const numberedInput = batch.map((t, idx) => `[${idx + 1}] ${t}`).join('\n');
+    const messages: Message[] = [
+      {
+        role: 'system',
+        content:
+          'You translate English movie subtitles into natural, conversational Vietnamese. Keep pronouns consistent across lines. Output ONLY numbered lines in the exact format "[1] ..." without any notes.',
+      },
+      {
+        role: 'user',
+        content: `${contextBlock}Translate these ${batch.length} lines to natural Vietnamese:\n${numberedInput}`,
+      },
+    ];
+
+    const res = await generator(messages, {
+      max_new_tokens: Math.min(360, batch.length * 64 + 32),
+      do_sample: false,
+      repetition_penalty: 1.15,
+    });
+
+    const first = Array.isArray(res) ? res[0] : res;
+    const generatedChat = (first as { generated_text?: Message[] | string })?.generated_text;
+    const rawContent = Array.isArray(generatedChat)
+      ? generatedChat[generatedChat.length - 1]?.content
+      : generatedChat;
+    const assistantText = typeof rawContent === 'string' ? rawContent : '';
+
+    const parsed = parseNumberedTranslations(assistantText, batch.length);
+
+    // Fill any missed lines seamlessly via OPUS-MT fallback so no line is ever dropped.
+    const missingIndices = parsed
+      .map((val, idx) => (val ? -1 : idx))
+      .filter((idx) => idx >= 0);
+
+    let fallbackTranslations: string[] = [];
+    if (missingIndices.length > 0) {
+      const opus = await getOpusFallback();
+      const missingTexts = missingIndices.map((idx) => batch[idx]);
+      const opusRes = await opus(missingTexts, {
+        no_repeat_ngram_size: 3,
+        repetition_penalty: 1.25,
+        max_new_tokens: 96,
+      });
+      fallbackTranslations = opusRes.map((r, i) =>
+        cleanVietnameseSentence(r.translation_text ?? '', missingTexts[i]),
+      );
+    }
+
+    let fbPtr = 0;
+    for (let i = 0; i < batch.length; i++) {
+      const candidate = parsed[i];
+      if (candidate) {
+        output.push(cleanVietnameseSentence(candidate, batch[i]));
+      } else {
+        output.push(fallbackTranslations[fbPtr++] ?? batch[i]);
+      }
+    }
+
+    rollingContext = batch.slice(-2);
+  }
+
+  return output;
 }
 
 let workChain: Promise<void> = Promise.resolve();
@@ -129,10 +451,15 @@ self.addEventListener('message', (event: MessageEvent<TranslationInboundMessage>
   }
 
   if (msg.type === 'INIT') {
+    const engine = msg.engine ?? 'opus-mt';
     workChain = workChain.then(async () => {
       try {
-        await getTranslatorPipeline();
-        self.postMessage({ type: 'TRANSLATOR_READY' });
+        if (engine === 'qwen-1.5b') {
+          await getLlmPipeline();
+        } else {
+          await getTranslationPipeline(engine);
+        }
+        self.postMessage({ type: 'TRANSLATOR_READY', engine });
       } catch (err) {
         self.postMessage({
           type: 'ERROR',
@@ -144,6 +471,7 @@ self.addEventListener('message', (event: MessageEvent<TranslationInboundMessage>
   }
 
   if (msg.type === 'TRANSLATE') {
+    const engine = msg.engine ?? 'opus-mt';
     workChain = workChain.then(async () => {
       if (msg.generation < currentGeneration) {
         self.postMessage({ type: 'TRANSLATE_SKIPPED', jobId: msg.jobId });
@@ -151,14 +479,6 @@ self.addEventListener('message', (event: MessageEvent<TranslationInboundMessage>
       }
 
       try {
-        const translator = await getTranslatorPipeline();
-        if (msg.generation < currentGeneration) {
-          self.postMessage({ type: 'TRANSLATE_SKIPPED', jobId: msg.jobId });
-          return;
-        }
-
-        self.postMessage({ type: 'TRANSLATOR_READY' });
-
         if (msg.texts.length === 0) {
           self.postMessage({
             type: 'TRANSLATE_RESULT',
@@ -168,16 +488,12 @@ self.addEventListener('message', (event: MessageEvent<TranslationInboundMessage>
           return;
         }
 
-        const outputs = await translator(msg.texts, {
-          no_repeat_ngram_size: 3,
-          repetition_penalty: 1.25,
-          max_new_tokens: 96,
-        });
+        const translations =
+          engine === 'qwen-1.5b'
+            ? await translateWithContextLlm(msg.texts, msg.contextBefore ?? [])
+            : await translateWithSentenceModel(engine, msg.texts);
 
-        const translations = msg.texts.map((src, idx) =>
-          cleanTranslatedText(outputs[idx]?.translation_text ?? '', src),
-        );
-
+        self.postMessage({ type: 'TRANSLATOR_READY', engine });
         self.postMessage({
           type: 'TRANSLATE_RESULT',
           jobId: msg.jobId,

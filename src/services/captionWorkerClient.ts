@@ -3,9 +3,13 @@ import type {
   CaptionCue,
   CaptionModelProgress,
   CaptionWindow,
+  TranslatorEngine,
   WhisperModelPreset,
 } from '../types/captions';
 import type { AsrSegment } from '../workers/captionWorker';
+import { translateWithGemini } from './geminiTranslator';
+
+type OfflineTranslatorEngine = Exclude<TranslatorEngine, 'gemini'>;
 
 export type WorkerPriority = 'high' | 'low';
 
@@ -59,6 +63,7 @@ type QueuedAsrTask = QueuedAsrInitTask | QueuedAsrChunkTask;
 interface QueuedTranslatorInitTask {
   kind: 'init';
   priority: WorkerPriority;
+  engine: OfflineTranslatorEngine;
   resolve: () => void;
   reject: (err: Error) => void;
 }
@@ -66,7 +71,9 @@ interface QueuedTranslatorInitTask {
 interface QueuedTranslateTask {
   kind: 'translate';
   priority: WorkerPriority;
+  engine: OfflineTranslatorEngine;
   texts: string[];
+  contextBefore?: string[];
   signal?: AbortSignal;
   resolve: (translations: string[]) => void;
   reject: (err: Error) => void;
@@ -104,6 +111,7 @@ class CaptionWorkerClient {
   private translatorGeneration = 1;
 
   private loadedPreset: WhisperModelPreset | null = null;
+  private loadedTranslatorEngine: OfflineTranslatorEngine | null = null;
   private asrReady = false;
   private translatorReady = false;
   private backend: 'webgpu' | 'wasm' | null = null;
@@ -234,6 +242,7 @@ class CaptionWorkerClient {
 
     if (msg.type === 'ERROR') {
       this.translatorReady = false;
+      this.loadedTranslatorEngine = null;
       const err = new Error(msg.error || 'Failed to load EN→VI translator.');
       if (this.activeTranslatorTask) {
         const failed = this.activeTranslatorTask;
@@ -331,31 +340,44 @@ class CaptionWorkerClient {
       }
 
       if (next.kind === 'init') {
-        if (this.translatorReady) {
+        if (this.translatorReady && this.loadedTranslatorEngine === next.engine) {
           next.resolve();
           continue;
         }
         this.activeTranslatorTask = next;
         this.translatorReady = false;
-        this.getTranslatorWorker().postMessage({ type: 'INIT' });
+        this.loadedTranslatorEngine = next.engine;
+        this.getTranslatorWorker().postMessage({ type: 'INIT', engine: next.engine });
         return;
       }
 
       this.activeTranslatorTask = next;
       const jobId = this.nextTranslatorJobId++;
       this.activeTranslatorJobId = jobId;
+      if (this.loadedTranslatorEngine !== next.engine) {
+        this.translatorReady = false;
+        this.loadedTranslatorEngine = next.engine;
+      }
       this.getTranslatorWorker().postMessage({
         type: 'TRANSLATE',
         jobId,
         generation: this.translatorGeneration,
+        engine: next.engine,
         texts: next.texts,
+        contextBefore: next.contextBefore,
       });
       return;
     }
   }
 
-  isReady(modelPreset: WhisperModelPreset): boolean {
-    return this.asrReady && this.translatorReady && this.loadedPreset === modelPreset;
+  isReady(
+    modelPreset: WhisperModelPreset,
+    translatorEngine: TranslatorEngine = 'opus-mt',
+  ): boolean {
+    const translatorOk =
+      translatorEngine === 'gemini' ||
+      (this.translatorReady && this.loadedTranslatorEngine === translatorEngine);
+    return this.asrReady && translatorOk && this.loadedPreset === modelPreset;
   }
 
   getBackend(): 'webgpu' | 'wasm' | null {
@@ -365,6 +387,7 @@ class CaptionWorkerClient {
   async initModels(
     modelPreset: WhisperModelPreset,
     priority: WorkerPriority = 'high',
+    translatorEngine: TranslatorEngine = 'opus-mt',
   ): Promise<'webgpu' | 'wasm' | null> {
     const asrInitPromise =
       this.asrReady && this.loadedPreset === modelPreset
@@ -380,17 +403,20 @@ class CaptionWorkerClient {
             this.pumpAsrQueue();
           });
 
-    const translatorInitPromise = this.translatorReady
-      ? Promise.resolve()
-      : new Promise<void>((resolve, reject) => {
-          insertByPriority(this.translatorQueue, {
-            kind: 'init',
-            priority,
-            resolve,
-            reject,
+    const translatorInitPromise =
+      translatorEngine === 'gemini' ||
+      (this.translatorReady && this.loadedTranslatorEngine === translatorEngine)
+        ? Promise.resolve()
+        : new Promise<void>((resolve, reject) => {
+            insertByPriority(this.translatorQueue, {
+              kind: 'init',
+              priority,
+              engine: translatorEngine,
+              resolve,
+              reject,
+            });
+            this.pumpTranslatorQueue();
           });
-          this.pumpTranslatorQueue();
-        });
 
     const [resolvedBackend] = await Promise.all([asrInitPromise, translatorInitPromise]);
     return resolvedBackend;
@@ -434,8 +460,10 @@ class CaptionWorkerClient {
 
   async translateSegments(options: {
     priority: WorkerPriority;
+    translatorEngine?: TranslatorEngine;
     chunkStartSec: number;
     segments: AsrSegment[];
+    contextBefore?: string[];
     signal?: AbortSignal;
   }): Promise<CaptionCue[]> {
     if (options.signal?.aborted) {
@@ -445,18 +473,29 @@ class CaptionWorkerClient {
       return [];
     }
 
+    const engine = options.translatorEngine ?? 'opus-mt';
     const texts = options.segments.map((s) => s.en);
-    const translations = await new Promise<string[]>((resolve, reject) => {
-      insertByPriority(this.translatorQueue, {
-        kind: 'translate',
-        priority: options.priority,
-        texts,
-        signal: options.signal,
-        resolve,
-        reject,
-      });
-      this.pumpTranslatorQueue();
-    });
+
+    const translations =
+      engine === 'gemini'
+        ? await translateWithGemini({
+            texts,
+            contextBefore: options.contextBefore,
+            signal: options.signal,
+          })
+        : await new Promise<string[]>((resolve, reject) => {
+            insertByPriority(this.translatorQueue, {
+              kind: 'translate',
+              priority: options.priority,
+              engine,
+              texts,
+              contextBefore: options.contextBefore,
+              signal: options.signal,
+              resolve,
+              reject,
+            });
+            this.pumpTranslatorQueue();
+          });
 
     return options.segments.map((seg, idx) => ({
       id: `${options.chunkStartSec.toFixed(2)}-${idx}-${seg.start.toFixed(2)}`,
@@ -471,16 +510,20 @@ class CaptionWorkerClient {
     priority: WorkerPriority;
     modelPreset: WhisperModelPreset;
     numBeams?: CaptionBeamSize;
+    translatorEngine?: TranslatorEngine;
     chunkStartSec: number;
     chunkEndSec: number;
     audio: Float32Array;
+    contextBefore?: string[];
     signal?: AbortSignal;
   }): Promise<{ cues: CaptionCue[]; backend: 'webgpu' | 'wasm' | null }> {
     const asr = await this.transcribeChunk(options);
     const cues = await this.translateSegments({
       priority: options.priority,
+      translatorEngine: options.translatorEngine,
       chunkStartSec: options.chunkStartSec,
       segments: asr.segments,
+      contextBefore: options.contextBefore,
       signal: options.signal,
     });
     return { cues, backend: asr.backend };

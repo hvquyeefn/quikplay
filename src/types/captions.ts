@@ -11,12 +11,15 @@ export type CaptionFontSize = 'sm' | 'md' | 'lg';
 
 export type CaptionBeamSize = 1 | 2 | 4;
 
+export type TranslatorEngine = 'opus-mt' | 'nllb-600m' | 'qwen-1.5b' | 'gemini';
+
 export interface CaptionSettings {
   enabled: boolean;
   displayMode: CaptionDisplayMode;
   modelPreset: WhisperModelPreset;
   fontSize: CaptionFontSize;
   numBeams?: CaptionBeamSize;
+  translatorEngine?: TranslatorEngine;
 }
 
 export interface CaptionCue {
