@@ -146,9 +146,7 @@ async function getAsrPipeline(
     if (webgpu.available) {
       const encoderDtype = preset === 'large-v3-turbo' && webgpu.fp16 ? 'fp16' : 'fp32';
       const dtypeCandidates =
-        preset === 'base.en' || preset === 'small.en' || preset === 'distil-small.en'
-          ? (['q8', 'q4'] as const)
-          : (['q4'] as const);
+        preset === 'tiny.en' ? (['q4'] as const) : (['q8', 'q4'] as const);
 
       for (const decoderDtype of dtypeCandidates) {
         try {
@@ -423,7 +421,7 @@ self.addEventListener('message', (event: MessageEvent<WorkerInboundMessage>) => 
         const segments: AsrSegment[] = [];
         const resolvedBeams = Math.max(
           1,
-          Math.min(5, msg.numBeams ?? (msg.modelPreset === 'tiny.en' ? 1 : 2)),
+          Math.min(5, msg.numBeams ?? 4),
         );
         const asrGenerationOptions = {
           return_timestamps: true as const,

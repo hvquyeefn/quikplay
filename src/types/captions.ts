@@ -13,6 +13,10 @@ export type CaptionBeamSize = 1 | 2 | 4;
 
 export type TranslatorEngine = 'opus-mt' | 'nllb-600m' | 'qwen-0.5b' | 'qwen-1.5b';
 
+export const MAX_WHISPER_MODEL: WhisperModelPreset = 'large-v3-turbo';
+export const MAX_BEAM_SIZE: CaptionBeamSize = 4;
+export const MAX_TRANSLATOR_ENGINE: TranslatorEngine = 'qwen-1.5b';
+
 export interface CaptionSettings {
   enabled: boolean;
   displayMode: CaptionDisplayMode;
@@ -51,6 +55,8 @@ export interface VideoCaptionSummary {
   processedSeconds: number;
   duration: number | null;
   completed: boolean;
+  modelPreset?: WhisperModelPreset;
+  isTargetPreset?: boolean;
 }
 
 export type CaptionQueueItemStatus = 'waiting' | 'processing' | 'done' | 'error';

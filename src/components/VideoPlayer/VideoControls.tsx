@@ -1,12 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
-  CaptionBeamSize,
   CaptionDisplayMode,
   CaptionEngineStatus,
   CaptionFontSize,
   CaptionModelProgress,
   CaptionSettings,
-  TranslatorEngine,
   WhisperModelPreset,
 } from '../../types/captions';
 import type { PlayerSizePreset } from '../../types/video';
@@ -715,95 +713,16 @@ export function VideoControls({
                     </div>
                   </div>
 
-                  <div>
-                    <p className="mb-1 text-[11px] text-neutral-400">Whisper Model</p>
-                    <div className="grid grid-cols-2 gap-1 rounded-xl bg-base-950/70 p-1">
-                      {(
-                        [
-                          { value: 'tiny.en', label: 'Fast (tiny.en)' },
-                          { value: 'base.en', label: 'Balanced (base.en)' },
-                          { value: 'small.en', label: 'Accurate (small.en)' },
-                          { value: 'distil-small.en', label: 'Distil (distil-small)' },
-                          { value: 'large-v3-turbo', label: 'Ultra (large-v3-turbo)' },
-                        ] as { value: WhisperModelPreset; label: string }[]
-                      ).map((opt) => (
-                        <button
-                          key={opt.value}
-                          type="button"
-                          onClick={() => onUpdateCaptionSettings({ modelPreset: opt.value })}
-                          className={`rounded-lg px-2 py-1 text-[10px] font-medium transition ${
-                            opt.value === 'large-v3-turbo' ? 'col-span-2' : ''
-                          } ${
-                            captionSettings.modelPreset === opt.value
-                              ? 'bg-neutral-100 text-neutral-900'
-                              : 'text-neutral-300 hover:text-white'
-                          }`}
-                        >
-                          {opt.label}
-                        </button>
-                      ))}
+                  <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-2">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-medium text-emerald-200">Max Quality Pipeline</span>
+                      <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+                        LOCKED
+                      </span>
                     </div>
-                  </div>
-
-                  <div>
-                    <p className="mb-1 text-[11px] text-neutral-400">Beam Search</p>
-                    <div className="grid grid-cols-3 gap-1 rounded-xl bg-base-950/70 p-1">
-                      {(
-                        [
-                          { value: 1, label: '1x Fast' },
-                          { value: 2, label: '2x Balanced' },
-                          { value: 4, label: '4x Best' },
-                        ] as { value: CaptionBeamSize; label: string }[]
-                      ).map((opt) => {
-                        const activeBeams =
-                          captionSettings.numBeams ??
-                          (captionSettings.modelPreset === 'tiny.en' ? 1 : 2);
-                        return (
-                          <button
-                            key={opt.value}
-                            type="button"
-                            onClick={() => onUpdateCaptionSettings({ numBeams: opt.value })}
-                            className={`rounded-lg px-1.5 py-1 text-[10px] font-medium transition ${
-                              activeBeams === opt.value
-                                ? 'bg-neutral-100 text-neutral-900'
-                                : 'text-neutral-300 hover:text-white'
-                            }`}
-                          >
-                            {opt.label}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  <div>
-                    <p className="mb-1 text-[11px] text-neutral-400">Translator (VI · Offline)</p>
-                    <div className="grid grid-cols-2 gap-1 rounded-xl bg-base-950/70 p-1">
-                      {(
-                        [
-                          { value: 'opus-mt', label: 'Fast (OPUS-MT)' },
-                          { value: 'nllb-600m', label: 'Better (NLLB-200)' },
-                          { value: 'qwen-0.5b', label: 'Context (Qwen 0.5B)' },
-                          { value: 'qwen-1.5b', label: 'Context+ (Qwen 1.5B)' },
-                        ] as { value: TranslatorEngine; label: string }[]
-                      ).map((opt) => {
-                        const activeEngine = captionSettings.translatorEngine ?? 'opus-mt';
-                        return (
-                          <button
-                            key={opt.value}
-                            type="button"
-                            onClick={() => onUpdateCaptionSettings({ translatorEngine: opt.value })}
-                            className={`rounded-lg px-2 py-1 text-[10px] font-medium transition ${
-                              activeEngine === opt.value
-                                ? 'bg-neutral-100 text-neutral-900'
-                                : 'text-neutral-300 hover:text-white'
-                            }`}
-                          >
-                            {opt.label}
-                          </button>
-                        );
-                      })}
-                    </div>
+                    <p className="mt-1 text-[10px] leading-relaxed text-neutral-300">
+                      Whisper large-v3-turbo · Beam 4x · Silero VAD · Qwen2.5 1.5B (VI)
+                    </p>
                   </div>
 
                   <div>

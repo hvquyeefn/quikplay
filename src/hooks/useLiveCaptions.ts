@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { captionWorkerClient } from '../services/captionWorkerClient';
 import { captionStore } from '../services/indexedDb';
-import type {
-  CaptionCue,
-  CaptionEngineStatus,
-  CaptionModelProgress,
-  CaptionSettings,
-  CaptionWindow,
-  WhisperModelPreset,
+import {
+  MAX_TRANSLATOR_ENGINE,
+  type CaptionCue,
+  type CaptionEngineStatus,
+  type CaptionModelProgress,
+  type CaptionSettings,
+  type CaptionWindow,
+  type WhisperModelPreset,
 } from '../types/captions';
 import type { LibraryVideo } from '../types/video';
 import {
@@ -220,7 +221,7 @@ export function useLiveCaptions({
     setRetranslateProgress(null);
 
     const recordPreset = cachedPresetRef.current ?? settingsRef.current.modelPreset;
-    const activeTranslator = settingsRef.current.translatorEngine ?? 'opus-mt';
+    const activeTranslator = MAX_TRANSLATOR_ENGINE;
 
     try {
       const BATCH_SIZE = 12;
@@ -232,7 +233,7 @@ export function useLiveCaptions({
         }
         const batch = updatedCues.slice(i, i + BATCH_SIZE);
         const contextBefore = updatedCues
-          .slice(Math.max(0, i - 2), i)
+          .slice(Math.max(0, i - 3), i)
           .map((c) => c.en);
 
         const translatedBatch = await captionWorkerClient.translateSegments({

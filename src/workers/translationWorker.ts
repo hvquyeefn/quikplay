@@ -368,7 +368,7 @@ async function translateWithContextLlm(
   // Process up to 6 cues per prompt so Qwen stays fast and never loses numbering.
   const BATCH_SIZE = 6;
   const output: string[] = [];
-  let rollingContext = [...contextBefore].slice(-2);
+  let rollingContext = [...contextBefore].slice(-3);
 
   for (let offset = 0; offset < texts.length; offset += BATCH_SIZE) {
     const batch = texts.slice(offset, offset + BATCH_SIZE);
@@ -434,7 +434,7 @@ async function translateWithContextLlm(
       }
     }
 
-    rollingContext = batch.slice(-2);
+    rollingContext = batch.slice(-3);
   }
 
   return output;

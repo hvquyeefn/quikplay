@@ -14,7 +14,12 @@ import { useVideoLibrary } from './hooks/useVideoLibrary';
 import { useVideoPlayer } from './hooks/useVideoPlayer';
 import { useVideoProgress } from './hooks/useVideoProgress';
 import { saveSyncedPref, subscribeRemoteDbUpdate } from './services/sharedDbSync';
-import type { CaptionSettings } from './types/captions';
+import {
+  MAX_BEAM_SIZE,
+  MAX_TRANSLATOR_ENGINE,
+  MAX_WHISPER_MODEL,
+  type CaptionSettings,
+} from './types/captions';
 import type { ShortcutActionId, ShortcutMap } from './types/shortcuts';
 import type { LibraryVideo, PlayerSizeSetting } from './types/video';
 import {
@@ -38,10 +43,10 @@ const SPEED_SHORTCUT_STEP = 0.25;
 const DEFAULT_CAPTION_SETTINGS: CaptionSettings = {
   enabled: false,
   displayMode: 'vi',
-  modelPreset: 'tiny.en',
+  modelPreset: MAX_WHISPER_MODEL,
   fontSize: 'md',
-  numBeams: 2,
-  translatorEngine: 'opus-mt',
+  numBeams: MAX_BEAM_SIZE,
+  translatorEngine: MAX_TRANSLATOR_ENGINE,
 };
 
 function loadCaptionSettings(): CaptionSettings {
@@ -55,29 +60,13 @@ function loadCaptionSettings(): CaptionSettings {
           parsed.displayMode === 'vi' || parsed.displayMode === 'bilingual' || parsed.displayMode === 'en'
             ? parsed.displayMode
             : DEFAULT_CAPTION_SETTINGS.displayMode,
-        modelPreset:
-          parsed.modelPreset === 'tiny.en' ||
-          parsed.modelPreset === 'base.en' ||
-          parsed.modelPreset === 'small.en' ||
-          parsed.modelPreset === 'distil-small.en' ||
-          parsed.modelPreset === 'large-v3-turbo'
-            ? parsed.modelPreset
-            : DEFAULT_CAPTION_SETTINGS.modelPreset,
+        modelPreset: MAX_WHISPER_MODEL,
         fontSize:
           parsed.fontSize === 'sm' || parsed.fontSize === 'md' || parsed.fontSize === 'lg'
             ? parsed.fontSize
             : DEFAULT_CAPTION_SETTINGS.fontSize,
-        numBeams:
-          parsed.numBeams === 1 || parsed.numBeams === 2 || parsed.numBeams === 4
-            ? parsed.numBeams
-            : DEFAULT_CAPTION_SETTINGS.numBeams,
-        translatorEngine:
-          parsed.translatorEngine === 'opus-mt' ||
-          parsed.translatorEngine === 'nllb-600m' ||
-          parsed.translatorEngine === 'qwen-0.5b' ||
-          parsed.translatorEngine === 'qwen-1.5b'
-            ? parsed.translatorEngine
-            : DEFAULT_CAPTION_SETTINGS.translatorEngine,
+        numBeams: MAX_BEAM_SIZE,
+        translatorEngine: MAX_TRANSLATOR_ENGINE,
       };
     }
   } catch {
@@ -239,7 +228,13 @@ export default function App() {
   }, []);
 
   const handleUpdateCaptionSettings = useCallback((patch: Partial<CaptionSettings>) => {
-    setCaptionSettings((prev) => ({ ...prev, ...patch }));
+    setCaptionSettings((prev) => ({
+      ...prev,
+      ...patch,
+      modelPreset: MAX_WHISPER_MODEL,
+      numBeams: MAX_BEAM_SIZE,
+      translatorEngine: MAX_TRANSLATOR_ENGINE,
+    }));
   }, []);
 
   useEffect(() => {

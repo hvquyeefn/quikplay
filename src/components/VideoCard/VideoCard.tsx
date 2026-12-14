@@ -300,17 +300,19 @@ export function VideoCard({
               </span>
             ) : captionSummary?.completed ? (
               <span
-                title={`${captionSummary.cuesCount} Việt Sub lines cached`}
+                title={`${captionSummary.cuesCount} Việt Sub lines cached (${captionSummary.modelPreset ?? 'large-v3-turbo'})`}
                 className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300"
               >
                 VI ✓
               </span>
-            ) : captionSummary && captionSummary.processedSeconds > 0 ? (
+            ) : captionSummary && (captionSummary.cuesCount > 0 || captionSummary.processedSeconds > 0) ? (
               <span
-                title={`${captionSummary.cuesCount} Việt Sub lines cached`}
+                title={`${captionSummary.cuesCount} Việt Sub lines cached (${captionSummary.modelPreset ?? 'legacy'})`}
                 className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-medium text-neutral-300"
               >
-                VI {formatTime(captionSummary.processedSeconds)}
+                {captionSummary.isTargetPreset === false
+                  ? `VI (${captionSummary.modelPreset})`
+                  : `VI ${formatTime(captionSummary.processedSeconds)}`}
               </span>
             ) : null}
           </div>

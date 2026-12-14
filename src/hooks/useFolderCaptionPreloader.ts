@@ -190,9 +190,7 @@ export function useFolderCaptionPreloader({
       const allRecords = await captionStore.getAll();
       const byId = new Map<string, CaptionRecord>();
       for (const rec of allRecords) {
-        if (rec.modelPreset === modelPresetRef.current) {
-          byId.set(rec.videoId, rec);
-        }
+        byId.set(rec.videoId, rec);
       }
 
       const next: Record<string, VideoCaptionSummary> = {};
@@ -200,12 +198,15 @@ export function useFolderCaptionPreloader({
         const rec = byId.get(v.id);
         if (!rec) continue;
         const knownDuration = v.duration ?? rec.duration ?? null;
+        const isTargetPreset = rec.modelPreset === modelPresetRef.current;
         next[v.id] = {
           videoId: v.id,
           cuesCount: rec.cues.length,
           processedSeconds: computeTotalCoveredSeconds(rec.processedWindows),
           duration: knownDuration,
-          completed: isRecordComplete(rec, knownDuration),
+          completed: isTargetPreset && isRecordComplete(rec, knownDuration),
+          modelPreset: rec.modelPreset,
+          isTargetPreset,
         };
       }
       setSummaries(next);
@@ -419,7 +420,7 @@ export function useFolderCaptionPreloader({
               pendingTranslatePromise = (async () => {
                 const contextBefore = cues
                   .filter((c) => c.end <= segStart + 0.2)
-                  .slice(-2)
+                  .slice(-3)
                   .map((c) => c.en);
                 const incomingCues =
                   asrResult.segments.length > 0
