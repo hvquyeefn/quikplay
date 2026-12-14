@@ -4,21 +4,30 @@ import type {
   CaptionWindow,
   WhisperModelPreset,
 } from '../types/captions';
+import type { AsrSegment } from '../workers/captionWorker';
 
 export type WorkerPriority = 'high' | 'low';
 
-interface WorkerOutboundMessage {
-  type: 'MODEL_PROGRESS' | 'MODELS_READY' | 'CHUNK_RESULT' | 'CHUNK_SKIPPED' | 'CHUNK_ERROR' | 'ERROR';
+interface AsrOutboundMessage {
+  type: 'MODEL_PROGRESS' | 'ASR_READY' | 'ASR_RESULT' | 'CHUNK_SKIPPED' | 'CHUNK_ERROR' | 'ERROR';
   data?: CaptionModelProgress;
   backend?: 'webgpu' | 'wasm';
   jobId?: number;
   generation?: number;
   window?: CaptionWindow;
-  cues?: CaptionCue[];
+  segments?: AsrSegment[];
   error?: string;
 }
 
-interface QueuedInitTask {
+interface TranslatorOutboundMessage {
+  type: 'MODEL_PROGRESS' | 'TRANSLATOR_READY' | 'TRANSLATE_RESULT' | 'TRANSLATE_SKIPPED' | 'TRANSLATE_ERROR' | 'ERROR';
+  data?: CaptionModelProgress;
+  jobId?: number;
+  translations?: string[];
+  error?: string;
+}
+
+interface QueuedAsrInitTask {
   kind: 'init';
   priority: WorkerPriority;
   modelPreset: WhisperModelPreset;
@@ -26,7 +35,7 @@ interface QueuedInitTask {
   reject: (err: Error) => void;
 }
 
-interface QueuedChunkTask {
+interface QueuedAsrChunkTask {
   kind: 'chunk';
   priority: WorkerPriority;
   modelPreset: WhisperModelPreset;
@@ -34,22 +43,62 @@ interface QueuedChunkTask {
   chunkEndSec: number;
   audio: Float32Array;
   signal?: AbortSignal;
-  resolve: (result: { cues: CaptionCue[]; backend: 'webgpu' | 'wasm' | null }) => void;
+  resolve: (result: { segments: AsrSegment[]; backend: 'webgpu' | 'wasm' | null }) => void;
   reject: (err: Error) => void;
 }
 
-type QueuedTask = QueuedInitTask | QueuedChunkTask;
+type QueuedAsrTask = QueuedAsrInitTask | QueuedAsrChunkTask;
+
+interface QueuedTranslatorInitTask {
+  kind: 'init';
+  priority: WorkerPriority;
+  resolve: () => void;
+  reject: (err: Error) => void;
+}
+
+interface QueuedTranslateTask {
+  kind: 'translate';
+  priority: WorkerPriority;
+  texts: string[];
+  signal?: AbortSignal;
+  resolve: (translations: string[]) => void;
+  reject: (err: Error) => void;
+}
+
+type QueuedTranslatorTask = QueuedTranslatorInitTask | QueuedTranslateTask;
+
+function insertByPriority<T extends { priority: WorkerPriority }>(queue: T[], task: T): void {
+  if (task.priority === 'high') {
+    const firstLow = queue.findIndex((t) => t.priority === 'low');
+    if (firstLow === -1) {
+      queue.push(task);
+    } else {
+      queue.splice(firstLow, 0, task);
+    }
+  } else {
+    queue.push(task);
+  }
+}
 
 class CaptionWorkerClient {
-  private worker: Worker | null = null;
-  private queue: QueuedTask[] = [];
-  private activeTask: QueuedTask | null = null;
-  private activeJobId: number | null = null;
-  private nextJobId = 1;
-  private generation = 1;
+  private asrWorker: Worker | null = null;
+  private translatorWorker: Worker | null = null;
+
+  private asrQueue: QueuedAsrTask[] = [];
+  private activeAsrTask: QueuedAsrTask | null = null;
+  private activeAsrJobId: number | null = null;
+  private nextAsrJobId = 1;
+  private asrGeneration = 1;
+
+  private translatorQueue: QueuedTranslatorTask[] = [];
+  private activeTranslatorTask: QueuedTranslatorTask | null = null;
+  private activeTranslatorJobId: number | null = null;
+  private nextTranslatorJobId = 1;
+  private translatorGeneration = 1;
 
   private loadedPreset: WhisperModelPreset | null = null;
-  private modelsReady = false;
+  private asrReady = false;
+  private translatorReady = false;
   private backend: 'webgpu' | 'wasm' | null = null;
 
   private progressListeners = new Set<(progress: CaptionModelProgress | null) => void>();
@@ -58,17 +107,40 @@ class CaptionWorkerClient {
   >();
   private cacheListeners = new Set<(videoId: string) => void>();
 
-  private getWorker(): Worker {
-    if (!this.worker) {
-      this.worker = new Worker(new URL('../workers/captionWorker.ts', import.meta.url), {
+  private getAsrWorker(): Worker {
+    if (!this.asrWorker) {
+      this.asrWorker = new Worker(new URL('../workers/captionWorker.ts', import.meta.url), {
         type: 'module',
       });
-      this.worker.addEventListener('message', this.handleWorkerMessage);
+      this.asrWorker.addEventListener('message', this.handleAsrMessage);
     }
-    return this.worker;
+    return this.asrWorker;
   }
 
-  private handleWorkerMessage = (event: MessageEvent<WorkerOutboundMessage>) => {
+  private getTranslatorWorker(): Worker {
+    if (!this.translatorWorker) {
+      this.translatorWorker = new Worker(
+        new URL('../workers/translationWorker.ts', import.meta.url),
+        { type: 'module' },
+      );
+      this.translatorWorker.addEventListener('message', this.handleTranslatorMessage);
+    }
+    return this.translatorWorker;
+  }
+
+  private notifyState(): void {
+    const modelsReady = this.asrReady && this.translatorReady;
+    if (modelsReady) {
+      for (const listener of this.progressListeners) {
+        listener(null);
+      }
+    }
+    for (const listener of this.stateListeners) {
+      listener({ modelsReady, backend: this.backend });
+    }
+  }
+
+  private handleAsrMessage = (event: MessageEvent<AsrOutboundMessage>) => {
     const msg = event.data;
 
     if (msg.type === 'MODEL_PROGRESS' && msg.data) {
@@ -78,112 +150,152 @@ class CaptionWorkerClient {
       return;
     }
 
-    if (msg.type === 'MODELS_READY') {
-      this.modelsReady = true;
+    if (msg.type === 'ASR_READY') {
+      this.asrReady = true;
       if (msg.backend) this.backend = msg.backend;
-      for (const listener of this.progressListeners) {
-        listener(null);
-      }
-      for (const listener of this.stateListeners) {
-        listener({ modelsReady: this.modelsReady, backend: this.backend });
-      }
-      if (this.activeTask?.kind === 'init') {
-        const done = this.activeTask;
-        this.activeTask = null;
+      this.notifyState();
+      if (this.activeAsrTask?.kind === 'init') {
+        const done = this.activeAsrTask;
+        this.activeAsrTask = null;
         done.resolve(this.backend);
-        this.pumpQueue();
+        this.pumpAsrQueue();
       }
       return;
     }
 
     if (msg.type === 'ERROR') {
-      this.modelsReady = false;
+      this.asrReady = false;
       this.loadedPreset = null;
-      const err = new Error(msg.error || 'Failed to load AI caption models.');
-      if (this.activeTask) {
-        const failed = this.activeTask;
-        this.activeTask = null;
-        this.activeJobId = null;
+      const err = new Error(msg.error || 'Failed to load Whisper ASR model.');
+      if (this.activeAsrTask) {
+        const failed = this.activeAsrTask;
+        this.activeAsrTask = null;
+        this.activeAsrJobId = null;
         failed.reject(err);
       }
-      this.pumpQueue();
+      this.pumpAsrQueue();
       return;
     }
 
     if (
-      (msg.type === 'CHUNK_RESULT' || msg.type === 'CHUNK_SKIPPED' || msg.type === 'CHUNK_ERROR') &&
+      (msg.type === 'ASR_RESULT' || msg.type === 'CHUNK_SKIPPED' || msg.type === 'CHUNK_ERROR') &&
       typeof msg.jobId === 'number' &&
-      msg.jobId === this.activeJobId
+      msg.jobId === this.activeAsrJobId
     ) {
-      const task = this.activeTask;
-      this.activeTask = null;
-      this.activeJobId = null;
+      const task = this.activeAsrTask;
+      this.activeAsrTask = null;
+      this.activeAsrJobId = null;
 
       if (task?.kind === 'chunk') {
-        if (msg.type === 'CHUNK_RESULT') {
-          task.resolve({ cues: msg.cues ?? [], backend: this.backend });
+        if (msg.type === 'ASR_RESULT') {
+          task.resolve({ segments: msg.segments ?? [], backend: this.backend });
         } else if (msg.type === 'CHUNK_SKIPPED') {
           task.reject(new DOMException('Aborted', 'AbortError'));
         } else {
           task.reject(new Error(msg.error || 'Caption transcription failed.'));
         }
       }
-      this.pumpQueue();
+      this.pumpAsrQueue();
     }
   };
 
-  private enqueue(task: QueuedTask): void {
-    if (task.priority === 'high') {
-      const firstLowIndex = this.queue.findIndex((t) => t.priority === 'low');
-      if (firstLowIndex === -1) {
-        this.queue.push(task);
-      } else {
-        this.queue.splice(firstLowIndex, 0, task);
+  private handleTranslatorMessage = (event: MessageEvent<TranslatorOutboundMessage>) => {
+    const msg = event.data;
+
+    if (msg.type === 'MODEL_PROGRESS' && msg.data) {
+      for (const listener of this.progressListeners) {
+        listener(msg.data);
       }
-    } else {
-      this.queue.push(task);
+      return;
     }
-    this.pumpQueue();
-  }
 
-  private pumpQueue(): void {
-    if (this.activeTask) return;
+    if (msg.type === 'TRANSLATOR_READY') {
+      this.translatorReady = true;
+      this.notifyState();
+      if (this.activeTranslatorTask?.kind === 'init') {
+        const done = this.activeTranslatorTask;
+        this.activeTranslatorTask = null;
+        done.resolve();
+        this.pumpTranslatorQueue();
+      }
+      return;
+    }
 
-    while (this.queue.length > 0) {
-      const next = this.queue.shift()!;
+    if (msg.type === 'ERROR') {
+      this.translatorReady = false;
+      const err = new Error(msg.error || 'Failed to load EN→VI translator.');
+      if (this.activeTranslatorTask) {
+        const failed = this.activeTranslatorTask;
+        this.activeTranslatorTask = null;
+        this.activeTranslatorJobId = null;
+        failed.reject(err);
+      }
+      this.pumpTranslatorQueue();
+      return;
+    }
+
+    if (
+      (msg.type === 'TRANSLATE_RESULT' ||
+        msg.type === 'TRANSLATE_SKIPPED' ||
+        msg.type === 'TRANSLATE_ERROR') &&
+      typeof msg.jobId === 'number' &&
+      msg.jobId === this.activeTranslatorJobId
+    ) {
+      const task = this.activeTranslatorTask;
+      this.activeTranslatorTask = null;
+      this.activeTranslatorJobId = null;
+
+      if (task?.kind === 'translate') {
+        if (msg.type === 'TRANSLATE_RESULT') {
+          task.resolve(msg.translations ?? []);
+        } else if (msg.type === 'TRANSLATE_SKIPPED') {
+          task.reject(new DOMException('Aborted', 'AbortError'));
+        } else {
+          task.reject(new Error(msg.error || 'Translation failed.'));
+        }
+      }
+      this.pumpTranslatorQueue();
+    }
+  };
+
+  private pumpAsrQueue(): void {
+    if (this.activeAsrTask) return;
+
+    while (this.asrQueue.length > 0) {
+      const next = this.asrQueue.shift()!;
       if (next.kind === 'chunk' && next.signal?.aborted) {
         next.reject(new DOMException('Aborted', 'AbortError'));
         continue;
       }
 
       if (next.kind === 'init') {
-        if (this.modelsReady && this.loadedPreset === next.modelPreset) {
+        if (this.asrReady && this.loadedPreset === next.modelPreset) {
           next.resolve(this.backend);
           continue;
         }
-        this.activeTask = next;
-        this.modelsReady = false;
+        this.activeAsrTask = next;
+        this.asrReady = false;
         this.loadedPreset = next.modelPreset;
-        this.getWorker().postMessage({
+        this.getAsrWorker().postMessage({
           type: 'INIT',
           modelPreset: next.modelPreset,
         });
         return;
       }
 
-      this.activeTask = next;
-      const jobId = this.nextJobId++;
-      this.activeJobId = jobId;
+      this.activeAsrTask = next;
+      const jobId = this.nextAsrJobId++;
+      this.activeAsrJobId = jobId;
       if (this.loadedPreset !== next.modelPreset) {
-        this.modelsReady = false;
+        this.asrReady = false;
         this.loadedPreset = next.modelPreset;
       }
 
-      this.getWorker().postMessage(
+      this.getAsrWorker().postMessage(
         {
           type: 'PROCESS_CHUNK',
           jobId,
-          generation: this.generation,
+          generation: this.asrGeneration,
           modelPreset: next.modelPreset,
           chunkStartSec: next.chunkStartSec,
           chunkEndSec: next.chunkEndSec,
@@ -195,46 +307,96 @@ class CaptionWorkerClient {
     }
   }
 
+  private pumpTranslatorQueue(): void {
+    if (this.activeTranslatorTask) return;
+
+    while (this.translatorQueue.length > 0) {
+      const next = this.translatorQueue.shift()!;
+      if (next.kind === 'translate' && next.signal?.aborted) {
+        next.reject(new DOMException('Aborted', 'AbortError'));
+        continue;
+      }
+
+      if (next.kind === 'init') {
+        if (this.translatorReady) {
+          next.resolve();
+          continue;
+        }
+        this.activeTranslatorTask = next;
+        this.translatorReady = false;
+        this.getTranslatorWorker().postMessage({ type: 'INIT' });
+        return;
+      }
+
+      this.activeTranslatorTask = next;
+      const jobId = this.nextTranslatorJobId++;
+      this.activeTranslatorJobId = jobId;
+      this.getTranslatorWorker().postMessage({
+        type: 'TRANSLATE',
+        jobId,
+        generation: this.translatorGeneration,
+        texts: next.texts,
+      });
+      return;
+    }
+  }
+
   isReady(modelPreset: WhisperModelPreset): boolean {
-    return this.modelsReady && this.loadedPreset === modelPreset;
+    return this.asrReady && this.translatorReady && this.loadedPreset === modelPreset;
   }
 
   getBackend(): 'webgpu' | 'wasm' | null {
     return this.backend;
   }
 
-  initModels(
+  async initModels(
     modelPreset: WhisperModelPreset,
     priority: WorkerPriority = 'high',
   ): Promise<'webgpu' | 'wasm' | null> {
-    if (this.modelsReady && this.loadedPreset === modelPreset) {
-      return Promise.resolve(this.backend);
-    }
-    return new Promise((resolve, reject) => {
-      this.enqueue({
-        kind: 'init',
-        priority,
-        modelPreset,
-        resolve,
-        reject,
-      });
-    });
+    const asrInitPromise =
+      this.asrReady && this.loadedPreset === modelPreset
+        ? Promise.resolve(this.backend)
+        : new Promise<'webgpu' | 'wasm' | null>((resolve, reject) => {
+            insertByPriority(this.asrQueue, {
+              kind: 'init',
+              priority,
+              modelPreset,
+              resolve,
+              reject,
+            });
+            this.pumpAsrQueue();
+          });
+
+    const translatorInitPromise = this.translatorReady
+      ? Promise.resolve()
+      : new Promise<void>((resolve, reject) => {
+          insertByPriority(this.translatorQueue, {
+            kind: 'init',
+            priority,
+            resolve,
+            reject,
+          });
+          this.pumpTranslatorQueue();
+        });
+
+    const [resolvedBackend] = await Promise.all([asrInitPromise, translatorInitPromise]);
+    return resolvedBackend;
   }
 
-  processChunk(options: {
+  transcribeChunk(options: {
     priority: WorkerPriority;
     modelPreset: WhisperModelPreset;
     chunkStartSec: number;
     chunkEndSec: number;
     audio: Float32Array;
     signal?: AbortSignal;
-  }): Promise<{ cues: CaptionCue[]; backend: 'webgpu' | 'wasm' | null }> {
+  }): Promise<{ segments: AsrSegment[]; backend: 'webgpu' | 'wasm' | null }> {
     if (options.signal?.aborted) {
       return Promise.reject(new DOMException('Aborted', 'AbortError'));
     }
 
     return new Promise((resolve, reject) => {
-      this.enqueue({
+      insertByPriority(this.asrQueue, {
         kind: 'chunk',
         priority: options.priority,
         modelPreset: options.modelPreset,
@@ -245,19 +407,83 @@ class CaptionWorkerClient {
         resolve,
         reject,
       });
+      this.pumpAsrQueue();
     });
   }
 
+  async translateSegments(options: {
+    priority: WorkerPriority;
+    chunkStartSec: number;
+    segments: AsrSegment[];
+    signal?: AbortSignal;
+  }): Promise<CaptionCue[]> {
+    if (options.signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    if (options.segments.length === 0) {
+      return [];
+    }
+
+    const texts = options.segments.map((s) => s.en);
+    const translations = await new Promise<string[]>((resolve, reject) => {
+      insertByPriority(this.translatorQueue, {
+        kind: 'translate',
+        priority: options.priority,
+        texts,
+        signal: options.signal,
+        resolve,
+        reject,
+      });
+      this.pumpTranslatorQueue();
+    });
+
+    return options.segments.map((seg, idx) => ({
+      id: `${options.chunkStartSec.toFixed(2)}-${idx}-${seg.start.toFixed(2)}`,
+      start: seg.start,
+      end: seg.end,
+      en: seg.en,
+      vi: translations[idx]?.trim() || seg.en,
+    }));
+  }
+
+  async processChunk(options: {
+    priority: WorkerPriority;
+    modelPreset: WhisperModelPreset;
+    chunkStartSec: number;
+    chunkEndSec: number;
+    audio: Float32Array;
+    signal?: AbortSignal;
+  }): Promise<{ cues: CaptionCue[]; backend: 'webgpu' | 'wasm' | null }> {
+    const asr = await this.transcribeChunk(options);
+    const cues = await this.translateSegments({
+      priority: options.priority,
+      chunkStartSec: options.chunkStartSec,
+      segments: asr.segments,
+      signal: options.signal,
+    });
+    return { cues, backend: asr.backend };
+  }
+
   cancelLowPriority(): void {
-    const remaining: QueuedTask[] = [];
-    for (const task of this.queue) {
+    const remainingAsr: QueuedAsrTask[] = [];
+    for (const task of this.asrQueue) {
       if (task.priority === 'low') {
         task.reject(new DOMException('Aborted', 'AbortError'));
       } else {
-        remaining.push(task);
+        remainingAsr.push(task);
       }
     }
-    this.queue = remaining;
+    this.asrQueue = remainingAsr;
+
+    const remainingTranslator: QueuedTranslatorTask[] = [];
+    for (const task of this.translatorQueue) {
+      if (task.priority === 'low') {
+        task.reject(new DOMException('Aborted', 'AbortError'));
+      } else {
+        remainingTranslator.push(task);
+      }
+    }
+    this.translatorQueue = remainingTranslator;
   }
 
   subscribeProgress(listener: (progress: CaptionModelProgress | null) => void): () => void {
