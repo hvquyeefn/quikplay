@@ -42,6 +42,17 @@ export interface VideoCaptionSummary {
   completed: boolean;
 }
 
+export type CaptionQueueItemStatus = 'waiting' | 'processing' | 'done' | 'error';
+
+export interface CaptionQueueItem {
+  videoId: string;
+  name: string;
+  relativePath: string;
+  status: CaptionQueueItemStatus;
+  progressPct: number;
+  error?: string;
+}
+
 export interface FolderPreloadState {
   isRunning: boolean;
   totalVideos: number;

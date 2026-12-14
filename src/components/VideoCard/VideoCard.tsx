@@ -1,34 +1,43 @@
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { useVideoPreview } from '../../hooks/useVideoPreview';
-import type { VideoCaptionSummary } from '../../types/captions';
+import type { CaptionQueueItemStatus, VideoCaptionSummary } from '../../types/captions';
 import type { LibraryVideo } from '../../types/video';
 import { formatTime } from '../../utils/format';
+
+export interface VideoQueueEntry {
+  position: number;
+  status: CaptionQueueItemStatus;
+  progressPct: number;
+}
 
 interface VideoCardProps {
   video: LibraryVideo;
   isActive: boolean;
   captionSummary?: VideoCaptionSummary;
-  isPreloadingCaptions?: boolean;
-  preloadingPct?: number;
+  queueEntry?: VideoQueueEntry;
   onSelect: (video: LibraryVideo) => void;
   onResetProgress: (videoId: string) => void;
   onToggleWatchedFull: (video: LibraryVideo) => void;
   onRequestDelete: (video: LibraryVideo) => void;
-  onPreloadCaptions: (video: LibraryVideo) => void;
+  onEnqueueCaptions: (video: LibraryVideo, options?: { moveToFront?: boolean }) => void;
+  onRemoveFromQueue: (videoId: string) => void;
 }
 
 export function VideoCard({
   video,
   isActive,
   captionSummary,
-  isPreloadingCaptions = false,
-  preloadingPct = 0,
+  queueEntry,
   onSelect,
   onResetProgress,
   onToggleWatchedFull,
   onRequestDelete,
-  onPreloadCaptions,
+  onEnqueueCaptions,
+  onRemoveFromQueue,
 }: VideoCardProps) {
+  const isPreloadingCaptions = queueEntry?.status === 'processing';
+  const isQueued = queueEntry?.status === 'waiting';
+  const preloadingPct = queueEntry?.progressPct ?? 0;
   const [menuOpen, setMenuOpen] = useState(false);
   const menuContainerRef = useRef<HTMLDivElement>(null);
 
@@ -278,6 +287,10 @@ export function VideoCard({
                 <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
                 VI {preloadingPct}%
               </span>
+            ) : isQueued ? (
+              <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                Queue #{queueEntry?.position}
+              </span>
             ) : captionSummary?.completed ? (
               <span
                 title={`${captionSummary.cuesCount} Việt Sub lines cached`}
@@ -350,18 +363,64 @@ export function VideoCard({
               </button>
 
               {!captionSummary?.completed && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onPreloadCaptions(video);
-                  }}
-                  className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-neutral-200 transition hover:bg-base-800"
-                >
-                  <span aria-hidden="true">CC</span>
-                  <span>Preload Việt Sub</span>
-                </button>
+                <>
+                  {isPreloadingCaptions ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onRemoveFromQueue(video.id);
+                      }}
+                      className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-amber-300 transition hover:bg-base-800"
+                    >
+                      <span aria-hidden="true">■</span>
+                      <span>Stop sub generation</span>
+                    </button>
+                  ) : isQueued ? (
+                    <>
+                      {(queueEntry?.position ?? 1) > 1 && (
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setMenuOpen(false);
+                            onEnqueueCaptions(video, { moveToFront: true });
+                          }}
+                          className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-neutral-200 transition hover:bg-base-800"
+                        >
+                          <span aria-hidden="true">⤒</span>
+                          <span>Move to next in queue</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          onRemoveFromQueue(video.id);
+                        }}
+                        className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-neutral-300 transition hover:bg-base-800"
+                      >
+                        <span aria-hidden="true">✕</span>
+                        <span>Remove from sub queue</span>
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onEnqueueCaptions(video);
+                      }}
+                      className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-neutral-200 transition hover:bg-base-800"
+                    >
+                      <span aria-hidden="true">+</span>
+                      <span>Add to sub queue</span>
+                    </button>
+                  )}
+                </>
               )}
 
               {(progressPct > 0 || video.progress?.completed) && (

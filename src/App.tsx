@@ -4,6 +4,7 @@ import { normalizePlaybackRate, normalizeSeekSeconds } from './components/SpeedP
 import { EmptyLibraryState, FolderPicker, ScanningState } from './components/FolderPicker/FolderPicker';
 import { FolderBreadcrumbs, FolderGrid } from './components/FolderBrowser/FolderBrowser';
 import { DeleteVideoModal } from './components/DeleteVideoModal/DeleteVideoModal';
+import { CaptionQueuePanel } from './components/CaptionQueuePanel/CaptionQueuePanel';
 import { ShortcutsPage } from './components/ShortcutsPage/ShortcutsPage';
 import { VideoGrid } from './components/VideoGrid/VideoGrid';
 import { VideoPlayer } from './components/VideoPlayer/VideoPlayer';
@@ -128,6 +129,7 @@ export default function App() {
   const [currentPage, setCurrentPage] = useState<AppPage>(getInitialPage);
   const [shortcuts, setShortcuts] = useState<ShortcutMap>(loadShortcuts);
   const [captionSettings, setCaptionSettings] = useState<CaptionSettings>(loadCaptionSettings);
+  const [queuePanelOpen, setQueuePanelOpen] = useState(false);
 
   const effectivePlaybackRate = videoPlaybackRateOverride ?? globalPlaybackRate;
 
@@ -356,6 +358,7 @@ export default function App() {
 
   const captionPreloader = useFolderCaptionPreloader({
     videos: library.videos,
+    allVideos: library.allVideos,
     modelPreset: captionSettings.modelPreset,
     onDurationKnown: handleDurationKnown,
   });
@@ -623,6 +626,22 @@ export default function App() {
                             </span>
                           )}
 
+                          <button
+                            type="button"
+                            onClick={() => setQueuePanelOpen((prev) => !prev)}
+                            title="Manage subtitle generation queue & order"
+                            className={`flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition ${
+                              queuePanelOpen || captionPreloader.queue.length > 0
+                                ? 'border-amber-500/35 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20'
+                                : 'border-base-700 bg-base-800 text-neutral-300 hover:border-neutral-400 hover:bg-base-700 hover:text-white'
+                            }`}
+                          >
+                            <span>Sub Queue</span>
+                            <span className="tabular-nums text-[11px] opacity-80">
+                              ({captionPreloader.queue.length})
+                            </span>
+                          </button>
+
                           {captionPreloader.preloadState.isRunning ? (
                             <div className="flex items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-xs text-emerald-200">
                               <span className="h-2.5 w-2.5 animate-spin rounded-full border-2 border-emerald-400/40 border-t-emerald-300" />
@@ -638,7 +657,7 @@ export default function App() {
                                 onClick={captionPreloader.stopPreload}
                                 className="rounded-full bg-white/15 px-2 py-0.5 text-[11px] font-medium text-white transition hover:bg-white/25"
                               >
-                                Stop
+                                Pause
                               </button>
                             </div>
                           ) : (
@@ -648,7 +667,7 @@ export default function App() {
                                 captionPreloader.readyVideosCount >= library.videos.length
                               }
                               onClick={captionPreloader.preloadFolder}
-                              title="Pre-generate and cache English-to-Vietnamese subtitles for all videos in this folder"
+                              title="Add all uncached videos in this folder to the subtitle queue"
                               className={`flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition ${
                                 captionPreloader.readyVideosCount >= library.videos.length
                                   ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300 cursor-default'
@@ -671,13 +690,13 @@ export default function App() {
                         videos={library.videos}
                         activeVideoId={activeVideo?.id ?? null}
                         captionSummaries={captionPreloader.summaries}
-                        preloadingVideoId={captionPreloader.preloadState.currentVideoId}
-                        preloadingPct={captionPreloader.preloadState.currentVideoPct}
+                        queuePositionMap={captionPreloader.queuePositionMap}
                         onSelect={handleSelectVideo}
                         onResetProgress={handleResetProgress}
                         onToggleWatchedFull={handleToggleWatchedFull}
                         onRequestDelete={handleRequestDelete}
-                        onPreloadCaptions={captionPreloader.preloadSingleVideo}
+                        onEnqueueCaptions={captionPreloader.enqueueVideo}
+                        onRemoveFromQueue={captionPreloader.removeFromQueue}
                       />
                     </div>
                   ) : library.subfolders.length === 0 ? (
@@ -709,6 +728,26 @@ export default function App() {
         error={deleteError}
         onConfirm={handleConfirmDelete}
         onCancel={handleCancelDelete}
+      />
+
+      <CaptionQueuePanel
+        isOpen={queuePanelOpen}
+        onOpenChange={setQueuePanelOpen}
+        queue={captionPreloader.queue}
+        isRunning={captionPreloader.isQueueRunning}
+        modelPreset={captionSettings.modelPreset}
+        modelProgress={captionPreloader.modelProgress}
+        error={captionPreloader.preloadState.error}
+        canAddFolder={captionPreloader.readyVideosCount < library.videos.length}
+        onStart={captionPreloader.startQueue}
+        onPause={captionPreloader.pauseQueue}
+        onAddFolder={captionPreloader.enqueueFolder}
+        onMoveItem={captionPreloader.moveQueueItem}
+        onReorder={captionPreloader.reorderQueue}
+        onRemoveItem={captionPreloader.removeFromQueue}
+        onRetryItem={captionPreloader.retryQueueItem}
+        onClearFinished={captionPreloader.clearFinishedFromQueue}
+        onClearAll={captionPreloader.clearQueue}
       />
     </div>
   );

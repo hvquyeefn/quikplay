@@ -1,31 +1,31 @@
 import type { VideoCaptionSummary } from '../../types/captions';
 import type { LibraryVideo } from '../../types/video';
-import { VideoCard } from '../VideoCard/VideoCard';
+import { VideoCard, type VideoQueueEntry } from '../VideoCard/VideoCard';
 
 interface VideoGridProps {
   videos: LibraryVideo[];
   activeVideoId: string | null;
   captionSummaries: Record<string, VideoCaptionSummary>;
-  preloadingVideoId: string | null;
-  preloadingPct: number;
+  queuePositionMap: Record<string, VideoQueueEntry>;
   onSelect: (video: LibraryVideo) => void;
   onResetProgress: (videoId: string) => void;
   onToggleWatchedFull: (video: LibraryVideo) => void;
   onRequestDelete: (video: LibraryVideo) => void;
-  onPreloadCaptions: (video: LibraryVideo) => void;
+  onEnqueueCaptions: (video: LibraryVideo, options?: { moveToFront?: boolean }) => void;
+  onRemoveFromQueue: (videoId: string) => void;
 }
 
 export function VideoGrid({
   videos,
   activeVideoId,
   captionSummaries,
-  preloadingVideoId,
-  preloadingPct,
+  queuePositionMap,
   onSelect,
   onResetProgress,
   onToggleWatchedFull,
   onRequestDelete,
-  onPreloadCaptions,
+  onEnqueueCaptions,
+  onRemoveFromQueue,
 }: VideoGridProps) {
   return (
     <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6">
@@ -35,13 +35,13 @@ export function VideoGrid({
           video={video}
           isActive={video.id === activeVideoId}
           captionSummary={captionSummaries[video.id]}
-          isPreloadingCaptions={preloadingVideoId === video.id}
-          preloadingPct={preloadingVideoId === video.id ? preloadingPct : 0}
+          queueEntry={queuePositionMap[video.id]}
           onSelect={onSelect}
           onResetProgress={onResetProgress}
           onToggleWatchedFull={onToggleWatchedFull}
           onRequestDelete={onRequestDelete}
-          onPreloadCaptions={onPreloadCaptions}
+          onEnqueueCaptions={onEnqueueCaptions}
+          onRemoveFromQueue={onRemoveFromQueue}
         />
       ))}
     </div>
