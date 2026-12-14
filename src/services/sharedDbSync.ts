@@ -19,6 +19,7 @@ export const SYNCED_PREF_KEYS = [
   'lvp:playback-rate',
   'lvp:keyboard-shortcuts',
   'lvp:caption-settings',
+  'lvp:caption-queue',
 ] as const;
 
 interface SharedDbPayload {

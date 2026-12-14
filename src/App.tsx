@@ -361,6 +361,7 @@ export default function App() {
   const captionPreloader = useFolderCaptionPreloader({
     videos: library.videos,
     allVideos: library.allVideos,
+    isScanning: library.isScanning,
     modelPreset: captionSettings.modelPreset,
     onDurationKnown: handleDurationKnown,
   });

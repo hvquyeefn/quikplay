@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { VideoAudioExtractor } from '../services/audioExtractor';
 import { captionWorkerClient } from '../services/captionWorkerClient';
 import { captionStore } from '../services/indexedDb';
+import { saveSyncedPref, subscribeRemoteDbUpdate } from '../services/sharedDbSync';
 import type {
   CaptionCue,
   CaptionModelProgress,
@@ -23,9 +24,61 @@ import {
   mergeWindows,
 } from '../utils/captions';
 
+const CAPTION_QUEUE_KEY = 'lvp:caption-queue';
+
+interface PersistedQueuePayload {
+  items: CaptionQueueItem[];
+  shouldRun: boolean;
+}
+
+function normalizeRestoredItems(rawItems: unknown): CaptionQueueItem[] {
+  if (!Array.isArray(rawItems)) return [];
+  const valid: CaptionQueueItem[] = [];
+  for (const item of rawItems) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Partial<CaptionQueueItem>;
+    if (typeof obj.videoId !== 'string' || typeof obj.name !== 'string') continue;
+    const status =
+      obj.status === 'processing'
+        ? 'waiting'
+        : obj.status === 'waiting' || obj.status === 'done' || obj.status === 'error'
+          ? obj.status
+          : 'waiting';
+    valid.push({
+      videoId: obj.videoId,
+      name: obj.name,
+      relativePath: typeof obj.relativePath === 'string' ? obj.relativePath : obj.name,
+      status,
+      progressPct:
+        typeof obj.progressPct === 'number' && Number.isFinite(obj.progressPct)
+          ? Math.min(100, Math.max(0, obj.progressPct))
+          : 0,
+      ...(typeof obj.error === 'string' ? { error: obj.error } : {}),
+    });
+  }
+  return valid;
+}
+
+function loadPersistedQueueState(): PersistedQueuePayload {
+  try {
+    const raw = localStorage.getItem(CAPTION_QUEUE_KEY);
+    if (!raw) return { items: [], shouldRun: false };
+    const parsed = JSON.parse(raw) as Partial<PersistedQueuePayload>;
+    const items = normalizeRestoredItems(parsed?.items);
+    const hasWaiting = items.some((item) => item.status === 'waiting');
+    return {
+      items,
+      shouldRun: Boolean(parsed?.shouldRun && hasWaiting),
+    };
+  } catch {
+    return { items: [], shouldRun: false };
+  }
+}
+
 interface UseFolderCaptionPreloaderOptions {
   videos: LibraryVideo[];
   allVideos: LibraryVideo[];
+  isScanning: boolean;
   modelPreset: WhisperModelPreset;
   onDurationKnown?: (videoId: string, duration: number) => void;
 }
@@ -33,22 +86,33 @@ interface UseFolderCaptionPreloaderOptions {
 export function useFolderCaptionPreloader({
   videos,
   allVideos,
+  isScanning,
   modelPreset,
   onDurationKnown,
 }: UseFolderCaptionPreloaderOptions) {
+  const initialQueueStateRef = useRef<PersistedQueuePayload | null>(null);
+  if (initialQueueStateRef.current === null) {
+    initialQueueStateRef.current = loadPersistedQueueState();
+  }
+
   const [summaries, setSummaries] = useState<Record<string, VideoCaptionSummary>>({});
-  const [queue, setQueue] = useState<CaptionQueueItem[]>([]);
+  const [queue, setQueue] = useState<CaptionQueueItem[]>(
+    () => initialQueueStateRef.current?.items ?? [],
+  );
   const [isQueueRunning, setIsQueueRunning] = useState(false);
   const [queueError, setQueueError] = useState<string | null>(null);
   const [modelProgress, setModelProgress] = useState<CaptionModelProgress | null>(null);
 
-  const queueRef = useRef<CaptionQueueItem[]>([]);
+  const queueRef = useRef<CaptionQueueItem[]>(queue);
   queueRef.current = queue;
   const isQueueRunningRef = useRef(false);
   isQueueRunningRef.current = isQueueRunning;
   const loopActiveRef = useRef(false);
   const abortControllerRef = useRef<AbortController | null>(null);
   const removedWhileProcessingRef = useRef<Set<string>>(new Set());
+  const pendingAutoResumeRef = useRef(Boolean(initialQueueStateRef.current?.shouldRun));
+  const mountedRef = useRef(false);
+  const skipNextQueueSyncRef = useRef(false);
 
   const modelPresetRef = useRef(modelPreset);
   modelPresetRef.current = modelPreset;
@@ -66,6 +130,34 @@ export function useFolderCaptionPreloader({
       return next;
     });
   }, []);
+
+  // Persist queue + running intent across F5 reloads and across ports.
+  useEffect(() => {
+    if (!mountedRef.current || skipNextQueueSyncRef.current) return;
+    const payload: PersistedQueuePayload = {
+      items: queue,
+      shouldRun: isQueueRunning,
+    };
+    saveSyncedPref(CAPTION_QUEUE_KEY, JSON.stringify(payload));
+  }, [queue, isQueueRunning]);
+
+  useEffect(() => {
+    skipNextQueueSyncRef.current = false;
+  }, [queue, isQueueRunning]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+  }, []);
+
+  // Pull queue updates synced from another port when idle locally.
+  useEffect(() => {
+    return subscribeRemoteDbUpdate(() => {
+      if (loopActiveRef.current) return;
+      const remoteState = loadPersistedQueueState();
+      skipNextQueueSyncRef.current = true;
+      updateQueue(() => remoteState.items);
+    });
+  }, [updateQueue]);
 
   const refreshSummaries = useCallback(async () => {
     try {
@@ -118,6 +210,7 @@ export function useFolderCaptionPreloader({
   }, [refreshSummaries]);
 
   const pauseQueue = useCallback(() => {
+    pendingAutoResumeRef.current = false;
     isQueueRunningRef.current = false;
     setIsQueueRunning(false);
     abortControllerRef.current?.abort();
@@ -132,21 +225,16 @@ export function useFolderCaptionPreloader({
     );
   }, [updateQueue]);
 
-  // Pause queue if the user switches Whisper model preset.
+  // Pause queue if the user switches Whisper model preset after mount.
+  const prevPresetRef = useRef(modelPreset);
   useEffect(() => {
-    if (isQueueRunningRef.current) {
-      pauseQueue();
+    if (prevPresetRef.current !== modelPreset) {
+      prevPresetRef.current = modelPreset;
+      if (isQueueRunningRef.current) {
+        pauseQueue();
+      }
     }
   }, [modelPreset, pauseQueue]);
-
-  // Remove queue items that no longer exist in the current library folder.
-  useEffect(() => {
-    const validIds = new Set(allVideos.map((v) => v.id));
-    updateQueue((prev) => {
-      const filtered = prev.filter((item) => validIds.has(item.videoId));
-      return filtered.length === prev.length ? prev : filtered;
-    });
-  }, [allVideos, updateQueue]);
 
   useEffect(() => {
     return () => {
@@ -199,6 +287,8 @@ export function useFolderCaptionPreloader({
         );
 
         let extractor: VideoAudioExtractor | null = null;
+        let pendingTranslatePromise: Promise<void> = Promise.resolve();
+
         try {
           const existing = await captionStore.get(liveVideo.id).catch(() => undefined);
           const matchingExisting =
@@ -258,6 +348,7 @@ export function useFolderCaptionPreloader({
             const pct = Math.min(100, Math.round((acceptEnd / totalDuration) * 100));
 
             if (isRangeCovered(windows, start, acceptEnd)) {
+              await pendingTranslatePromise;
               updateQueue((prev) =>
                 prev.map((item) =>
                   item.videoId === nextItem.videoId ? { ...item, progressPct: pct } : item,
@@ -273,7 +364,8 @@ export function useFolderCaptionPreloader({
             }
 
             if (extracted.hasSpeechEnergy && extracted.audio.length > 0) {
-              const res = await captionWorkerClient.processChunk({
+              // Step A: Run Whisper ASR on asrWorker (while previous chunk translates on translatorWorker).
+              const asrResult = await captionWorkerClient.transcribeChunk({
                 priority: 'low',
                 modelPreset: activePreset,
                 chunkStartSec: start,
@@ -281,31 +373,81 @@ export function useFolderCaptionPreloader({
                 audio: extracted.audio,
                 signal: itemController.signal,
               });
-              cues = mergeCues(cues, res.cues, start, acceptEnd);
+
+              // Step B: Ensure previous chunk's translation & persistence completed in order.
+              await pendingTranslatePromise;
+              if (itemController.signal.aborted || !isQueueRunningRef.current) {
+                throw new DOMException('Aborted', 'AbortError');
+              }
+
+              // Step C: Dispatch translation to translatorWorker WITHOUT blocking next Whisper ASR chunk!
+              pendingTranslatePromise = (async () => {
+                const incomingCues =
+                  asrResult.segments.length > 0
+                    ? await captionWorkerClient.translateSegments({
+                        priority: 'low',
+                        chunkStartSec: start,
+                        segments: asrResult.segments,
+                        signal: itemController.signal,
+                      })
+                    : [];
+
+                if (itemController.signal.aborted) return;
+
+                cues = mergeCues(cues, incomingCues, start, acceptEnd);
+                windows = mergeWindows([...windows, { start, end: acceptEnd }]);
+                const isNowDone = isRangeCovered(windows, 0, Math.max(0, totalDuration - 0.5));
+
+                await captionStore
+                  .put({
+                    videoId: liveVideo.id,
+                    modelPreset: activePreset,
+                    cues,
+                    processedWindows: windows,
+                    duration: totalDuration,
+                    completed: isNowDone,
+                    updatedAt: Date.now(),
+                  })
+                  .catch(() => {});
+
+                captionWorkerClient.emitCacheUpdated(liveVideo.id);
+                updateQueue((prev) =>
+                  prev.map((item) =>
+                    item.videoId === nextItem.videoId ? { ...item, progressPct: pct } : item,
+                  ),
+                );
+              })();
+            } else {
+              await pendingTranslatePromise;
+              if (itemController.signal.aborted || !isQueueRunningRef.current) {
+                throw new DOMException('Aborted', 'AbortError');
+              }
+
+              windows = mergeWindows([...windows, { start, end: acceptEnd }]);
+              const isNowDone = isRangeCovered(windows, 0, Math.max(0, totalDuration - 0.5));
+
+              await captionStore
+                .put({
+                  videoId: liveVideo.id,
+                  modelPreset: activePreset,
+                  cues,
+                  processedWindows: windows,
+                  duration: totalDuration,
+                  completed: isNowDone,
+                  updatedAt: Date.now(),
+                })
+                .catch(() => {});
+
+              captionWorkerClient.emitCacheUpdated(liveVideo.id);
+              updateQueue((prev) =>
+                prev.map((item) =>
+                  item.videoId === nextItem.videoId ? { ...item, progressPct: pct } : item,
+                ),
+              );
             }
-
-            windows = mergeWindows([...windows, { start, end: acceptEnd }]);
-            const isNowDone = isRangeCovered(windows, 0, Math.max(0, totalDuration - 0.5));
-
-            await captionStore
-              .put({
-                videoId: liveVideo.id,
-                modelPreset: activePreset,
-                cues,
-                processedWindows: windows,
-                duration: totalDuration,
-                completed: isNowDone,
-                updatedAt: Date.now(),
-              })
-              .catch(() => {});
-
-            captionWorkerClient.emitCacheUpdated(liveVideo.id);
-            updateQueue((prev) =>
-              prev.map((item) =>
-                item.videoId === nextItem.videoId ? { ...item, progressPct: pct } : item,
-              ),
-            );
           }
+
+          await pendingTranslatePromise;
 
           if (!itemController.signal.aborted) {
             updateQueue((prev) =>
@@ -317,6 +459,7 @@ export function useFolderCaptionPreloader({
             );
           }
         } catch (err) {
+          await pendingTranslatePromise.catch(() => {});
           if (err instanceof DOMException && err.name === 'AbortError') {
             if (!removedWhileProcessingRef.current.has(nextItem.videoId)) {
               updateQueue((prev) =>
@@ -361,11 +504,37 @@ export function useFolderCaptionPreloader({
     if (!queueRef.current.some((item) => item.status === 'waiting')) {
       return;
     }
+    pendingAutoResumeRef.current = false;
     isQueueRunningRef.current = true;
     setIsQueueRunning(true);
     setQueueError(null);
     void runQueueLoop();
   }, [runQueueLoop]);
+
+  // Once the initial folder scan finishes after F5 reload:
+  // 1) Prune videos that no longer exist on disk.
+  // 2) Auto-resume queue if it was actively running before F5.
+  useEffect(() => {
+    if (isScanning || allVideos.length === 0) return;
+
+    const validIds = new Set(allVideos.map((v) => v.id));
+    updateQueue((prev) => {
+      let changed = false;
+      const filtered = prev.filter((item) => {
+        const keep = validIds.has(item.videoId);
+        if (!keep) changed = true;
+        return keep;
+      });
+      return changed ? filtered : prev;
+    });
+
+    if (pendingAutoResumeRef.current) {
+      pendingAutoResumeRef.current = false;
+      if (queueRef.current.some((item) => item.status === 'waiting')) {
+        startQueue();
+      }
+    }
+  }, [isScanning, allVideos, updateQueue, startQueue]);
 
   const enqueueVideos = useCallback(
     (
@@ -428,6 +597,7 @@ export function useFolderCaptionPreloader({
       });
 
       if (autoStart) {
+        pendingAutoResumeRef.current = false;
         isQueueRunningRef.current = true;
         setIsQueueRunning(true);
         setQueueError(null);
@@ -521,6 +691,7 @@ export function useFolderCaptionPreloader({
   }, [updateQueue]);
 
   const clearQueue = useCallback(() => {
+    pendingAutoResumeRef.current = false;
     isQueueRunningRef.current = false;
     setIsQueueRunning(false);
     abortControllerRef.current?.abort();
