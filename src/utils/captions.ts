@@ -1,0 +1,135 @@
+import type { CaptionCue, CaptionDisplayMode, CaptionRecord, CaptionWindow } from '../types/captions';
+
+export const CAPTION_CHUNK_STEP_SEC = 10;
+export const CAPTION_CHUNK_DURATION_SEC = 12;
+
+export function mergeWindows(windows: CaptionWindow[]): CaptionWindow[] {
+  if (windows.length === 0) return [];
+  const sorted = [...windows]
+    .filter((w) => w.end > w.start)
+    .sort((a, b) => a.start - b.start);
+
+  const merged: CaptionWindow[] = [];
+  for (const w of sorted) {
+    const prev = merged[merged.length - 1];
+    if (prev && w.start <= prev.end + 0.05) {
+      prev.end = Math.max(prev.end, w.end);
+    } else {
+      merged.push({ start: w.start, end: w.end });
+    }
+  }
+  return merged;
+}
+
+export function isRangeCovered(windows: CaptionWindow[], start: number, end: number): boolean {
+  for (const w of windows) {
+    if (w.start <= start + 0.1 && w.end >= end - 0.1) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function computeTotalCoveredSeconds(windows: CaptionWindow[]): number {
+  return windows.reduce((sum, w) => sum + Math.max(0, w.end - w.start), 0);
+}
+
+export function isRecordComplete(record: CaptionRecord | undefined, knownDuration: number | null): boolean {
+  if (!record) return false;
+  if (record.completed) return true;
+  const targetDuration = knownDuration && knownDuration > 0 ? knownDuration : record.duration;
+  if (!targetDuration || targetDuration <= 0) return false;
+  return isRangeCovered(record.processedWindows, 0, Math.max(0, targetDuration - 0.5));
+}
+
+export function mergeCues(
+  existing: CaptionCue[],
+  incoming: CaptionCue[],
+  acceptStart: number,
+  acceptEnd: number,
+): CaptionCue[] {
+  const filteredIncoming = incoming.filter((cue) => {
+    const mid = (cue.start + cue.end) / 2;
+    return mid >= acceptStart - 0.05 && mid <= acceptEnd + 0.05;
+  });
+
+  const result = [...existing];
+  for (const nextCue of filteredIncoming) {
+    const overlapsExisting = result.some((cur) => {
+      const overlap = Math.min(cur.end, nextCue.end) - Math.max(cur.start, nextCue.start);
+      const minDur = Math.max(0.2, Math.min(cur.end - cur.start, nextCue.end - nextCue.start));
+      return overlap / minDur > 0.6;
+    });
+    if (!overlapsExisting) {
+      result.push(nextCue);
+    }
+  }
+
+  result.sort((a, b) => a.start - b.start);
+  return result;
+}
+
+export function findActiveCue(cues: CaptionCue[], time: number): CaptionCue | null {
+  if (cues.length === 0) return null;
+  // Binary search for the last cue with start <= time
+  let lo = 0;
+  let hi = cues.length - 1;
+  let candidate = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (cues[mid].start <= time + 0.05) {
+      candidate = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+
+  if (candidate >= 0) {
+    const cue = cues[candidate];
+    if (time <= cue.end + 0.15) {
+      return cue;
+    }
+  }
+  return null;
+}
+
+function formatSrtTimestamp(seconds: number): string {
+  const safe = Math.max(0, seconds);
+  const hrs = Math.floor(safe / 3600);
+  const mins = Math.floor((safe % 3600) / 60);
+  const secs = Math.floor(safe % 60);
+  const ms = Math.round((safe - Math.floor(safe)) * 1000);
+  const pad = (n: number, len = 2) => String(n).padStart(len, '0');
+  return `${pad(hrs)}:${pad(mins)}:${pad(secs)},${pad(ms, 3)}`;
+}
+
+export function buildSrtContent(cues: CaptionCue[], mode: CaptionDisplayMode): string {
+  return cues
+    .map((cue, idx) => {
+      const lines =
+        mode === 'bilingual'
+          ? `${cue.vi}\n${cue.en}`
+          : mode === 'en'
+            ? cue.en
+            : cue.vi;
+      return `${idx + 1}\n${formatSrtTimestamp(cue.start)} --> ${formatSrtTimestamp(cue.end)}\n${lines}\n`;
+    })
+    .join('\n');
+}
+
+export function downloadSrtFile(videoName: string, cues: CaptionCue[], mode: CaptionDisplayMode): void {
+  if (cues.length === 0) return;
+  const content = buildSrtContent(cues, mode);
+  const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const baseName = videoName.replace(/\.[^.]+$/, '');
+  const suffix = mode === 'bilingual' ? 'en-vi' : mode;
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${baseName}.${suffix}.srt`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}

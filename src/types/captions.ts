@@ -1,0 +1,68 @@
+export type CaptionDisplayMode = 'vi' | 'bilingual' | 'en';
+
+export type WhisperModelPreset = 'tiny.en' | 'base.en';
+
+export type CaptionFontSize = 'sm' | 'md' | 'lg';
+
+export interface CaptionSettings {
+  enabled: boolean;
+  displayMode: CaptionDisplayMode;
+  modelPreset: WhisperModelPreset;
+  fontSize: CaptionFontSize;
+}
+
+export interface CaptionCue {
+  id: string;
+  start: number;
+  end: number;
+  en: string;
+  vi: string;
+}
+
+export interface CaptionWindow {
+  start: number;
+  end: number;
+}
+
+export interface CaptionRecord {
+  videoId: string;
+  modelPreset: WhisperModelPreset;
+  cues: CaptionCue[];
+  processedWindows: CaptionWindow[];
+  duration?: number;
+  completed?: boolean;
+  updatedAt: number;
+}
+
+export interface VideoCaptionSummary {
+  videoId: string;
+  cuesCount: number;
+  processedSeconds: number;
+  duration: number | null;
+  completed: boolean;
+}
+
+export interface FolderPreloadState {
+  isRunning: boolean;
+  totalVideos: number;
+  completedVideos: number;
+  currentVideoId: string | null;
+  currentVideoName: string | null;
+  currentVideoPct: number;
+  error: string | null;
+}
+
+export type CaptionEngineStatus =
+  | 'idle'
+  | 'loading-models'
+  | 'extracting'
+  | 'transcribing'
+  | 'ready'
+  | 'error';
+
+export interface CaptionModelProgress {
+  stage: 'asr' | 'translator';
+  file: string;
+  progress: number;
+  status: string;
+}
