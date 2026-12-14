@@ -11,6 +11,7 @@ import type {
   CaptionRecord,
   CaptionWindow,
   FolderPreloadState,
+  TranslatorEngine,
   VideoCaptionSummary,
   WhisperModelPreset,
 } from '../types/captions';
@@ -82,6 +83,7 @@ interface UseFolderCaptionPreloaderOptions {
   isScanning: boolean;
   modelPreset: WhisperModelPreset;
   numBeams?: CaptionBeamSize;
+  translatorEngine?: TranslatorEngine;
   onDurationKnown?: (videoId: string, duration: number) => void;
 }
 
@@ -91,6 +93,7 @@ export function useFolderCaptionPreloader({
   isScanning,
   modelPreset,
   numBeams,
+  translatorEngine = 'opus-mt',
   onDurationKnown,
 }: UseFolderCaptionPreloaderOptions) {
   const initialQueueStateRef = useRef<PersistedQueuePayload | null>(null);
@@ -121,6 +124,8 @@ export function useFolderCaptionPreloader({
   modelPresetRef.current = modelPreset;
   const numBeamsRef = useRef(numBeams);
   numBeamsRef.current = numBeams;
+  const translatorEngineRef = useRef<TranslatorEngine>(translatorEngine);
+  translatorEngineRef.current = translatorEngine;
   const videosRef = useRef(videos);
   videosRef.current = videos;
   const allVideosRef = useRef(allVideos);
@@ -260,7 +265,7 @@ export function useFolderCaptionPreloader({
       const controller = new AbortController();
       abortControllerRef.current = controller;
 
-      await captionWorkerClient.initModels(activePreset, 'low');
+      await captionWorkerClient.initModels(activePreset, 'low', translatorEngineRef.current);
       if (!isQueueRunningRef.current || modelPresetRef.current !== activePreset) {
         return;
       }
@@ -396,12 +401,18 @@ export function useFolderCaptionPreloader({
 
               // Step C: Dispatch translation to translatorWorker WITHOUT blocking next Whisper ASR chunk!
               pendingTranslatePromise = (async () => {
+                const contextBefore = cues
+                  .filter((c) => c.end <= segStart + 0.2)
+                  .slice(-2)
+                  .map((c) => c.en);
                 const incomingCues =
                   asrResult.segments.length > 0
                     ? await captionWorkerClient.translateSegments({
                         priority: 'low',
+                        translatorEngine: translatorEngineRef.current,
                         chunkStartSec: segStart,
                         segments: asrResult.segments,
+                        contextBefore,
                         signal: itemController.signal,
                       })
                     : [];

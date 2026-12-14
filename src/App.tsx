@@ -41,6 +41,7 @@ const DEFAULT_CAPTION_SETTINGS: CaptionSettings = {
   modelPreset: 'tiny.en',
   fontSize: 'md',
   numBeams: 2,
+  translatorEngine: 'opus-mt',
 };
 
 function loadCaptionSettings(): CaptionSettings {
@@ -70,6 +71,13 @@ function loadCaptionSettings(): CaptionSettings {
           parsed.numBeams === 1 || parsed.numBeams === 2 || parsed.numBeams === 4
             ? parsed.numBeams
             : DEFAULT_CAPTION_SETTINGS.numBeams,
+        translatorEngine:
+          parsed.translatorEngine === 'opus-mt' ||
+          parsed.translatorEngine === 'nllb-600m' ||
+          parsed.translatorEngine === 'qwen-1.5b' ||
+          parsed.translatorEngine === 'gemini'
+            ? parsed.translatorEngine
+            : DEFAULT_CAPTION_SETTINGS.translatorEngine,
       };
     }
   } catch {
@@ -371,6 +379,7 @@ export default function App() {
     isScanning: library.isScanning,
     modelPreset: captionSettings.modelPreset,
     numBeams: captionSettings.numBeams,
+    translatorEngine: captionSettings.translatorEngine,
     onDurationKnown: handleDurationKnown,
   });
 

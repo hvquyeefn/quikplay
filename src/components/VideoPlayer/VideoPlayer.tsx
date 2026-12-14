@@ -708,6 +708,7 @@ export function VideoPlayer({
                   captionBackend={captions.backend}
                   captionCuesCount={captions.cues.length}
                   captionProcessedSeconds={captions.processedSeconds}
+                  isRetranslating={captions.isRetranslating}
                   onPopupOpenChange={setIsControlsPopupOpen}
                   onTogglePlay={togglePlay}
                   onSeek={handleSeek}
@@ -719,6 +720,9 @@ export function VideoPlayer({
                   }
                   onToggleCaptions={onToggleCaptions}
                   onUpdateCaptionSettings={onUpdateCaptionSettings}
+                  onRetranslateCaptions={() => {
+                    void captions.retranslateVideoCaptions();
+                  }}
                   onResetCaptions={() => {
                     onRemoveFromSubQueue?.(video.id);
                     void captions.resetVideoCaptions();

@@ -179,7 +179,11 @@ export function useLiveCaptions({
   // Track model loading progress & backend updates from the shared worker.
   useEffect(() => {
     const unsubProgress = captionWorkerClient.subscribeProgress((prog) => {
-      if (settingsRef.current.enabled && !captionWorkerClient.isReady(settingsRef.current.modelPreset)) {
+      const engine = settingsRef.current.translatorEngine ?? 'opus-mt';
+      if (
+        settingsRef.current.enabled &&
+        !captionWorkerClient.isReady(settingsRef.current.modelPreset, engine)
+      ) {
         setModelProgress(prog);
       } else if (!prog) {
         setModelProgress(null);
@@ -268,11 +272,13 @@ export function useLiveCaptions({
     abortControllerRef.current = controller;
 
     try {
-      if (!captionWorkerClient.isReady(curSettings.modelPreset)) {
+      const activeTranslator = curSettings.translatorEngine ?? 'opus-mt';
+      if (!captionWorkerClient.isReady(curSettings.modelPreset, activeTranslator)) {
         setStatus('loading-models');
         const resolvedBackend = await captionWorkerClient.initModels(
           curSettings.modelPreset,
           'high',
+          activeTranslator,
         );
         if (resolvedBackend) setBackend(resolvedBackend);
         if (gen !== generationRef.current || !settingsRef.current.enabled) return;
@@ -307,13 +313,19 @@ export function useLiveCaptions({
         let incomingCues: CaptionCue[] = [];
         if (extracted.hasSpeechEnergy && extracted.audio.length > 0) {
           setStatus('transcribing');
+          const contextBefore = cuesRef.current
+            .filter((c) => c.end <= nextWin.start + 0.2)
+            .slice(-2)
+            .map((c) => c.en);
           const res = await captionWorkerClient.processChunk({
             priority: 'high',
             modelPreset: activePreset,
             numBeams: settingsRef.current.numBeams,
+            translatorEngine: settingsRef.current.translatorEngine ?? 'opus-mt',
             chunkStartSec: nextWin.start,
             chunkEndSec: nextWin.end,
             audio: extracted.audio,
+            contextBefore,
             signal: controller.signal,
           });
           if (res.backend) setBackend(res.backend);
@@ -425,6 +437,78 @@ export function useLiveCaptions({
     }
   }, [wipeCachedCaptions, runLoop]);
 
+  const [isRetranslating, setIsRetranslating] = useState(false);
+
+  const retranslateVideoCaptions = useCallback(async () => {
+    const curVideo = videoRef.current;
+    const existingCues = cuesRef.current;
+    if (!curVideo || existingCues.length === 0) return;
+
+    cancelActiveWork();
+    const gen = generationRef.current;
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    setError(null);
+    setIsRetranslating(true);
+
+    const activePreset = settingsRef.current.modelPreset;
+    const activeTranslator = settingsRef.current.translatorEngine ?? 'opus-mt';
+
+    try {
+      const BATCH_SIZE = activeTranslator === 'gemini' ? 20 : 12;
+      const updatedCues = [...existingCues];
+
+      for (let i = 0; i < updatedCues.length; i += BATCH_SIZE) {
+        if (gen !== generationRef.current || videoRef.current?.id !== curVideo.id) {
+          return;
+        }
+        const batch = updatedCues.slice(i, i + BATCH_SIZE);
+        const contextBefore = updatedCues
+          .slice(Math.max(0, i - 2), i)
+          .map((c) => c.en);
+
+        const translatedBatch = await captionWorkerClient.translateSegments({
+          priority: 'high',
+          translatorEngine: activeTranslator,
+          chunkStartSec: batch[0].start,
+          segments: batch.map((c) => ({ start: c.start, end: c.end, en: c.en })),
+          contextBefore,
+          signal: controller.signal,
+        });
+
+        for (let j = 0; j < translatedBatch.length; j++) {
+          updatedCues[i + j] = {
+            ...updatedCues[i + j],
+            vi: translatedBatch[j].vi,
+          };
+        }
+
+        cuesRef.current = [...updatedCues];
+        setCues([...updatedCues]);
+      }
+
+      persistCaptions(
+        curVideo.id,
+        activePreset,
+        updatedCues,
+        windowsRef.current,
+        durationRef.current,
+      );
+    } catch (err) {
+      if (!(err instanceof DOMException && err.name === 'AbortError')) {
+        setError(err instanceof Error ? err.message : 'Failed to re-translate captions.');
+      }
+    } finally {
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
+      setIsRetranslating(false);
+      if (settingsRef.current.enabled && videoRef.current?.id === curVideo.id) {
+        void runLoop();
+      }
+    }
+  }, [cancelActiveWork, persistCaptions, runLoop]);
+
   const retryCaptions = useCallback(() => {
     setError(null);
     cancelActiveWork();
@@ -444,9 +528,11 @@ export function useLiveCaptions({
     modelProgress,
     error,
     isCurrentTimePending,
+    isRetranslating,
     processedSeconds,
     deleteVideoCaptions,
     resetVideoCaptions,
+    retranslateVideoCaptions,
     retryCaptions,
     exportSrt,
   };

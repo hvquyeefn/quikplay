@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { loadGeminiApiKey, saveGeminiApiKey } from '../../services/geminiTranslator';
 import type {
   CaptionBeamSize,
   CaptionDisplayMode,
   CaptionEngineStatus,
   CaptionFontSize,
   CaptionSettings,
+  TranslatorEngine,
   WhisperModelPreset,
 } from '../../types/captions';
 import type { PlayerSizePreset } from '../../types/video';
@@ -35,6 +37,7 @@ interface VideoControlsProps {
   captionBackend: 'webgpu' | 'wasm' | null;
   captionCuesCount: number;
   captionProcessedSeconds: number;
+  isRetranslating: boolean;
   onPopupOpenChange?: (open: boolean) => void;
   onTogglePlay: () => void;
   onSeek: (time: number) => void;
@@ -44,6 +47,7 @@ interface VideoControlsProps {
   onSizeChange: (preset: PlayerSizePreset) => void;
   onToggleCaptions: () => void;
   onUpdateCaptionSettings: (patch: Partial<CaptionSettings>) => void;
+  onRetranslateCaptions: () => void;
   onResetCaptions: () => void;
   onDeleteCaptions: () => void;
   onExportCaptionsSrt: () => void;
@@ -78,6 +82,7 @@ export function VideoControls({
   captionBackend,
   captionCuesCount,
   captionProcessedSeconds,
+  isRetranslating,
   onPopupOpenChange,
   onTogglePlay,
   onSeek,
@@ -87,12 +92,14 @@ export function VideoControls({
   onSizeChange,
   onToggleCaptions,
   onUpdateCaptionSettings,
+  onRetranslateCaptions,
   onResetCaptions,
   onDeleteCaptions,
   onExportCaptionsSrt,
 }: VideoControlsProps) {
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [optionsView, setOptionsView] = useState<'main' | 'speed' | 'size' | 'captions'>('main');
+  const [geminiApiKey, setGeminiApiKey] = useState<string>(() => loadGeminiApiKey());
   const optionsContainerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -627,7 +634,7 @@ export function VideoControls({
               )}
 
               {optionsView === 'captions' && (
-                <div className="flex flex-col gap-3">
+                <div className="flex max-h-[70vh] flex-col gap-3 overflow-y-auto pr-0.5">
                   <div className="flex items-center justify-between border-b border-base-800 pb-2">
                     <button
                       type="button"
@@ -754,6 +761,53 @@ export function VideoControls({
                   </div>
 
                   <div>
+                    <p className="mb-1 text-[11px] text-neutral-400">Translator (VI)</p>
+                    <div className="grid grid-cols-2 gap-1 rounded-xl bg-base-950/70 p-1">
+                      {(
+                        [
+                          { value: 'opus-mt', label: 'Fast (OPUS-MT)' },
+                          { value: 'nllb-600m', label: 'Better (NLLB-200)' },
+                          { value: 'qwen-1.5b', label: 'Context (Qwen2.5)' },
+                          { value: 'gemini', label: 'Gemini API (Text)' },
+                        ] as { value: TranslatorEngine; label: string }[]
+                      ).map((opt) => {
+                        const activeEngine = captionSettings.translatorEngine ?? 'opus-mt';
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() => onUpdateCaptionSettings({ translatorEngine: opt.value })}
+                            className={`rounded-lg px-2 py-1 text-[10px] font-medium transition ${
+                              activeEngine === opt.value
+                                ? 'bg-neutral-100 text-neutral-900'
+                                : 'text-neutral-300 hover:text-white'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {(captionSettings.translatorEngine ?? 'opus-mt') === 'gemini' && (
+                      <div className="mt-1.5">
+                        <input
+                          type="password"
+                          value={geminiApiKey}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setGeminiApiKey(val);
+                            saveGeminiApiKey(val);
+                          }}
+                          placeholder="Paste Gemini API key (stored locally)"
+                          aria-label="Gemini API key"
+                          className="w-full rounded-lg border border-base-700 bg-base-950 px-2.5 py-1 text-[11px] text-neutral-100 placeholder-neutral-500 focus:border-neutral-400 focus:outline-none"
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  <div>
                     <p className="mb-1 text-[11px] text-neutral-400">Text Size</p>
                     <div className="grid grid-cols-3 gap-1 rounded-xl bg-base-950/70 p-1">
                       {(
@@ -779,11 +833,20 @@ export function VideoControls({
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-between border-t border-base-800 pt-2 text-[11px]">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-base-800 pt-2 text-[11px]">
                     <span className="tabular-nums text-neutral-400">
                       {captionCuesCount} lines · {formatTime(captionProcessedSeconds)}
                     </span>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={captionCuesCount === 0 || isRetranslating}
+                        onClick={onRetranslateCaptions}
+                        title="Re-translate existing English captions using the selected Translator"
+                        className="rounded-md border border-base-700 px-2 py-0.5 text-emerald-200 transition hover:bg-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        {isRetranslating ? 'Translating...' : 'Re-translate'}
+                      </button>
                       <button
                         type="button"
                         disabled={captionCuesCount === 0}
