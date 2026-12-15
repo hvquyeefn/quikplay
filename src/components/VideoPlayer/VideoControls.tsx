@@ -1,11 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type {
-  CaptionDisplayMode,
-  CaptionEngineStatus,
-  CaptionFontSize,
-  CaptionModelProgress,
-  CaptionSettings,
-  WhisperModelPreset,
+import {
+  BEAM_SIZE_OPTIONS,
+  CAPTION_QUALITY_PROFILES,
+  TRANSLATOR_ENGINE_OPTIONS,
+  WHISPER_MODEL_OPTIONS,
+  matchCaptionQualityProfile,
+  type CaptionDisplayMode,
+  type CaptionEngineStatus,
+  type CaptionFontSize,
+  type CaptionModelProgress,
+  type CaptionSettings,
+  type WhisperModelPreset,
 } from '../../types/captions';
 import type { PlayerSizePreset } from '../../types/video';
 import { formatTime } from '../../utils/format';
@@ -109,6 +114,7 @@ export function VideoControls({
 }: VideoControlsProps) {
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [optionsView, setOptionsView] = useState<'main' | 'speed' | 'size' | 'captions'>('main');
+  const [showAdvancedQuality, setShowAdvancedQuality] = useState(false);
   const optionsContainerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -734,16 +740,142 @@ export function VideoControls({
                     </div>
                   </div>
 
-                  <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-2">
-                    <div className="flex items-center justify-between text-[11px]">
-                      <span className="font-medium text-emerald-200">Max Quality Pipeline</span>
-                      <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
-                        LOCKED
-                      </span>
+                  <div className="rounded-xl border border-base-800 bg-base-950/60 p-2">
+                    <div className="mb-1.5 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-[11px] font-medium text-neutral-200">Quality</span>
+                        {matchCaptionQualityProfile(captionSettings) === 'custom' && (
+                          <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-amber-200">
+                            Custom
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowAdvancedQuality((prev) => !prev)}
+                        className="text-[10px] font-medium text-neutral-400 transition hover:text-white"
+                      >
+                        {showAdvancedQuality ? 'Hide details ▲' : 'Custom ▾'}
+                      </button>
                     </div>
-                    <p className="mt-1 text-[10px] leading-relaxed text-neutral-300">
-                      Whisper large-v3-turbo · Beam 4x · Silero VAD · Qwen2.5 1.5B (VI)
+
+                    <div className="grid grid-cols-4 gap-1 rounded-lg bg-base-900 p-0.5">
+                      {CAPTION_QUALITY_PROFILES.map((profile) => {
+                        const isActive = matchCaptionQualityProfile(captionSettings) === profile.id;
+                        return (
+                          <button
+                            key={profile.id}
+                            type="button"
+                            title={profile.hint}
+                            onClick={() =>
+                              onUpdateCaptionSettings({
+                                modelPreset: profile.modelPreset,
+                                numBeams: profile.numBeams,
+                                translatorEngine: profile.translatorEngine,
+                              })
+                            }
+                            className={`rounded-md px-1.5 py-1 text-[10px] font-medium transition ${
+                              isActive
+                                ? 'bg-emerald-500/25 text-emerald-200 ring-1 ring-emerald-500/40'
+                                : 'text-neutral-300 hover:bg-white/5 hover:text-white'
+                            }`}
+                          >
+                            {profile.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <p className="mt-1.5 truncate text-[10px] text-neutral-400">
+                      {captionSettings.modelPreset} · Beam {captionSettings.numBeams ?? 4}x ·{' '}
+                      {TRANSLATOR_ENGINE_OPTIONS.find(
+                        (t) => t.value === (captionSettings.translatorEngine ?? 'qwen-1.5b'),
+                      )?.label ?? 'Qwen2.5 1.5B'}
                     </p>
+
+                    {showAdvancedQuality && (
+                      <div className="mt-2 flex flex-col gap-2 border-t border-base-800 pt-2">
+                        <div>
+                          <p className="mb-1 text-[10px] text-neutral-400">Whisper Model (ASR)</p>
+                          <div className="grid grid-cols-2 gap-1">
+                            {WHISPER_MODEL_OPTIONS.map((opt) => (
+                              <button
+                                key={opt.value}
+                                type="button"
+                                onClick={() => onUpdateCaptionSettings({ modelPreset: opt.value })}
+                                className={`flex items-center justify-between rounded-md px-1.5 py-1 text-left text-[10px] transition ${
+                                  captionSettings.modelPreset === opt.value
+                                    ? 'bg-neutral-100 font-medium text-neutral-900'
+                                    : 'bg-base-900 text-neutral-300 hover:bg-white/10'
+                                }`}
+                              >
+                                <span className="truncate">{opt.label}</span>
+                                <span
+                                  className={`ml-1 shrink-0 text-[9px] ${
+                                    captionSettings.modelPreset === opt.value
+                                      ? 'text-neutral-600'
+                                      : 'text-neutral-500'
+                                  }`}
+                                >
+                                  {opt.badge}
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div>
+                          <p className="mb-1 text-[10px] text-neutral-400">Beam Search</p>
+                          <div className="grid grid-cols-3 gap-1 rounded-lg bg-base-900 p-0.5">
+                            {BEAM_SIZE_OPTIONS.map((opt) => (
+                              <button
+                                key={opt.value}
+                                type="button"
+                                onClick={() => onUpdateCaptionSettings({ numBeams: opt.value })}
+                                className={`rounded-md px-1.5 py-1 text-[10px] font-medium transition ${
+                                  (captionSettings.numBeams ?? 4) === opt.value
+                                    ? 'bg-neutral-100 text-neutral-900'
+                                    : 'text-neutral-300 hover:text-white'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div>
+                          <p className="mb-1 text-[10px] text-neutral-400">VI Translator</p>
+                          <div className="grid grid-cols-2 gap-1">
+                            {TRANSLATOR_ENGINE_OPTIONS.map((opt) => (
+                              <button
+                                key={opt.value}
+                                type="button"
+                                onClick={() =>
+                                  onUpdateCaptionSettings({ translatorEngine: opt.value })
+                                }
+                                className={`flex items-center justify-between rounded-md px-1.5 py-1 text-left text-[10px] transition ${
+                                  (captionSettings.translatorEngine ?? 'qwen-1.5b') === opt.value
+                                    ? 'bg-neutral-100 font-medium text-neutral-900'
+                                    : 'bg-base-900 text-neutral-300 hover:bg-white/10'
+                                }`}
+                              >
+                                <span className="truncate">{opt.label}</span>
+                                <span
+                                  className={`ml-1 shrink-0 text-[9px] ${
+                                    (captionSettings.translatorEngine ?? 'qwen-1.5b') === opt.value
+                                      ? 'text-neutral-600'
+                                      : 'text-neutral-500'
+                                  }`}
+                                >
+                                  {opt.badge}
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   <div>

@@ -263,16 +263,21 @@ export function useFolderCaptionPreloader({
     );
   }, [updateQueue]);
 
-  // Pause queue if the user switches Whisper model preset after mount.
+  // Pause queue if the user switches Whisper model or translator engine while running.
   const prevPresetRef = useRef(modelPreset);
+  const prevTranslatorRef = useRef(translatorEngine);
   useEffect(() => {
-    if (prevPresetRef.current !== modelPreset) {
+    if (
+      prevPresetRef.current !== modelPreset ||
+      prevTranslatorRef.current !== translatorEngine
+    ) {
       prevPresetRef.current = modelPreset;
+      prevTranslatorRef.current = translatorEngine;
       if (isQueueRunningRef.current) {
         pauseQueue();
       }
     }
-  }, [modelPreset, pauseQueue]);
+  }, [modelPreset, translatorEngine, pauseQueue]);
 
   useEffect(() => {
     return () => {

@@ -18,7 +18,10 @@ import {
   MAX_BEAM_SIZE,
   MAX_TRANSLATOR_ENGINE,
   MAX_WHISPER_MODEL,
+  type CaptionBeamSize,
   type CaptionSettings,
+  type TranslatorEngine,
+  type WhisperModelPreset,
 } from './types/captions';
 import type { ShortcutActionId, ShortcutMap } from './types/shortcuts';
 import type { LibraryVideo, PlayerSizeSetting } from './types/video';
@@ -49,6 +52,26 @@ const DEFAULT_CAPTION_SETTINGS: CaptionSettings = {
   translatorEngine: MAX_TRANSLATOR_ENGINE,
 };
 
+function normalizeWhisperPreset(val: unknown): WhisperModelPreset {
+  return val === 'tiny.en' ||
+    val === 'base.en' ||
+    val === 'small.en' ||
+    val === 'distil-small.en' ||
+    val === 'large-v3-turbo'
+    ? val
+    : MAX_WHISPER_MODEL;
+}
+
+function normalizeBeamSize(val: unknown): CaptionBeamSize {
+  return val === 1 || val === 2 || val === 4 ? val : MAX_BEAM_SIZE;
+}
+
+function normalizeTranslatorEngine(val: unknown): TranslatorEngine {
+  return val === 'opus-mt' || val === 'nllb-600m' || val === 'qwen-0.5b' || val === 'qwen-1.5b'
+    ? val
+    : MAX_TRANSLATOR_ENGINE;
+}
+
 function loadCaptionSettings(): CaptionSettings {
   try {
     const raw = localStorage.getItem(CAPTION_SETTINGS_KEY);
@@ -60,13 +83,13 @@ function loadCaptionSettings(): CaptionSettings {
           parsed.displayMode === 'vi' || parsed.displayMode === 'bilingual' || parsed.displayMode === 'en'
             ? parsed.displayMode
             : DEFAULT_CAPTION_SETTINGS.displayMode,
-        modelPreset: MAX_WHISPER_MODEL,
+        modelPreset: normalizeWhisperPreset(parsed.modelPreset),
         fontSize:
           parsed.fontSize === 'sm' || parsed.fontSize === 'md' || parsed.fontSize === 'lg'
             ? parsed.fontSize
             : DEFAULT_CAPTION_SETTINGS.fontSize,
-        numBeams: MAX_BEAM_SIZE,
-        translatorEngine: MAX_TRANSLATOR_ENGINE,
+        numBeams: normalizeBeamSize(parsed.numBeams),
+        translatorEngine: normalizeTranslatorEngine(parsed.translatorEngine),
       };
     }
   } catch {
@@ -231,9 +254,6 @@ export default function App() {
     setCaptionSettings((prev) => ({
       ...prev,
       ...patch,
-      modelPreset: MAX_WHISPER_MODEL,
-      numBeams: MAX_BEAM_SIZE,
-      translatorEngine: MAX_TRANSLATOR_ENGINE,
     }));
   }, []);
 
@@ -789,10 +809,13 @@ export default function App() {
         queue={captionPreloader.queue}
         isRunning={captionPreloader.isQueueRunning}
         modelPreset={captionSettings.modelPreset}
+        numBeams={captionSettings.numBeams}
+        translatorEngine={captionSettings.translatorEngine}
         modelProgress={captionPreloader.modelProgress}
         error={captionPreloader.preloadState.error}
         isWasmFallback={captionPreloader.isWasmFallback}
         canAddFolder={captionPreloader.readyVideosCount < library.videos.length}
+        onUpdateQuality={handleUpdateCaptionSettings}
         onStart={captionPreloader.startQueue}
         onPause={captionPreloader.pauseQueue}
         onAddFolder={captionPreloader.enqueueFolder}

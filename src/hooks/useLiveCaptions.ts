@@ -225,7 +225,7 @@ export function useLiveCaptions({
     setRetranslateProgress(null);
 
     const recordPreset = cachedPresetRef.current ?? settingsRef.current.modelPreset;
-    const activeTranslator = MAX_TRANSLATOR_ENGINE;
+    const activeTranslator = settingsRef.current.translatorEngine ?? MAX_TRANSLATOR_ENGINE;
 
     try {
       const BATCH_SIZE = 12;

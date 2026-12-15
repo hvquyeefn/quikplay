@@ -17,6 +17,91 @@ export const MAX_WHISPER_MODEL: WhisperModelPreset = 'large-v3-turbo';
 export const MAX_BEAM_SIZE: CaptionBeamSize = 4;
 export const MAX_TRANSLATOR_ENGINE: TranslatorEngine = 'qwen-1.5b';
 
+export type CaptionQualityProfileId = 'fast' | 'balanced' | 'high' | 'max';
+
+export interface CaptionQualityProfile {
+  id: CaptionQualityProfileId;
+  label: string;
+  hint: string;
+  modelPreset: WhisperModelPreset;
+  numBeams: CaptionBeamSize;
+  translatorEngine: TranslatorEngine;
+}
+
+export const CAPTION_QUALITY_PROFILES: CaptionQualityProfile[] = [
+  {
+    id: 'fast',
+    label: 'Fast',
+    hint: 'base.en · Beam 1x · OPUS-MT (nhẹ, nhanh)',
+    modelPreset: 'base.en',
+    numBeams: 1,
+    translatorEngine: 'opus-mt',
+  },
+  {
+    id: 'balanced',
+    label: 'Balanced',
+    hint: 'distil-small.en · Beam 2x · Qwen 0.5B',
+    modelPreset: 'distil-small.en',
+    numBeams: 2,
+    translatorEngine: 'qwen-0.5b',
+  },
+  {
+    id: 'high',
+    label: 'High',
+    hint: 'distil-small.en · Beam 4x · Qwen 1.5B',
+    modelPreset: 'distil-small.en',
+    numBeams: 4,
+    translatorEngine: 'qwen-1.5b',
+  },
+  {
+    id: 'max',
+    label: 'Max',
+    hint: 'large-v3-turbo · Beam 4x · Qwen 1.5B',
+    modelPreset: 'large-v3-turbo',
+    numBeams: 4,
+    translatorEngine: 'qwen-1.5b',
+  },
+];
+
+export const WHISPER_MODEL_OPTIONS: { value: WhisperModelPreset; label: string; badge: string }[] = [
+  { value: 'tiny.en', label: 'tiny.en', badge: 'Lightest' },
+  { value: 'base.en', label: 'base.en', badge: 'Fast' },
+  { value: 'small.en', label: 'small.en', badge: 'Clear EN' },
+  { value: 'distil-small.en', label: 'distil-small.en', badge: 'Fast + Crisp' },
+  { value: 'large-v3-turbo', label: 'large-v3-turbo', badge: 'Max ASR' },
+];
+
+export const BEAM_SIZE_OPTIONS: { value: CaptionBeamSize; label: string }[] = [
+  { value: 1, label: '1x (Fast)' },
+  { value: 2, label: '2x' },
+  { value: 4, label: '4x (Best)' },
+];
+
+export const TRANSLATOR_ENGINE_OPTIONS: {
+  value: TranslatorEngine;
+  label: string;
+  badge: string;
+}[] = [
+  { value: 'opus-mt', label: 'OPUS-MT', badge: 'Light' },
+  { value: 'nllb-600m', label: 'NLLB-600M', badge: 'Rich vocab' },
+  { value: 'qwen-0.5b', label: 'Qwen2.5 0.5B', badge: 'Context LLM' },
+  { value: 'qwen-1.5b', label: 'Qwen2.5 1.5B', badge: 'Best VI' },
+];
+
+export function matchCaptionQualityProfile(
+  settings: Pick<CaptionSettings, 'modelPreset' | 'numBeams' | 'translatorEngine'>,
+): CaptionQualityProfileId | 'custom' {
+  const beams = settings.numBeams ?? MAX_BEAM_SIZE;
+  const engine = settings.translatorEngine ?? MAX_TRANSLATOR_ENGINE;
+  const match = CAPTION_QUALITY_PROFILES.find(
+    (p) =>
+      p.modelPreset === settings.modelPreset &&
+      p.numBeams === beams &&
+      p.translatorEngine === engine,
+  );
+  return match ? match.id : 'custom';
+}
+
 export interface CaptionSettings {
   enabled: boolean;
   displayMode: CaptionDisplayMode;
