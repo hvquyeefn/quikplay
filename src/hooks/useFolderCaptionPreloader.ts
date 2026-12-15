@@ -6,6 +6,7 @@ import { saveSyncedPref, subscribeRemoteDbUpdate } from '../services/sharedDbSyn
 import type {
   CaptionBeamSize,
   CaptionCue,
+  CaptionGenerationConfig,
   CaptionModelProgress,
   CaptionQueueItem,
   CaptionRecord,
@@ -33,6 +34,24 @@ interface PersistedQueuePayload {
   shouldRun: boolean;
 }
 
+function isValidWhisperPreset(val: unknown): val is WhisperModelPreset {
+  return (
+    val === 'tiny.en' ||
+    val === 'base.en' ||
+    val === 'small.en' ||
+    val === 'distil-small.en' ||
+    val === 'large-v3-turbo'
+  );
+}
+
+function isValidBeamSize(val: unknown): val is CaptionBeamSize {
+  return val === 1 || val === 2 || val === 4;
+}
+
+function isValidTranslatorEngine(val: unknown): val is TranslatorEngine {
+  return val === 'opus-mt' || val === 'nllb-600m' || val === 'qwen-0.5b' || val === 'qwen-1.5b';
+}
+
 function normalizeRestoredItems(rawItems: unknown): CaptionQueueItem[] {
   if (!Array.isArray(rawItems)) return [];
   const valid: CaptionQueueItem[] = [];
@@ -55,6 +74,11 @@ function normalizeRestoredItems(rawItems: unknown): CaptionQueueItem[] {
         typeof obj.progressPct === 'number' && Number.isFinite(obj.progressPct)
           ? Math.min(100, Math.max(0, obj.progressPct))
           : 0,
+      ...(isValidWhisperPreset(obj.modelPreset) ? { modelPreset: obj.modelPreset } : {}),
+      ...(isValidBeamSize(obj.numBeams) ? { numBeams: obj.numBeams } : {}),
+      ...(isValidTranslatorEngine(obj.translatorEngine)
+        ? { translatorEngine: obj.translatorEngine }
+        : {}),
       ...(typeof obj.error === 'string' ? { error: obj.error } : {}),
     });
   }
@@ -205,12 +229,14 @@ export function useFolderCaptionPreloader({
         if (!rec) continue;
         const knownDuration = v.duration ?? rec.duration ?? null;
         const isTargetPreset = rec.modelPreset === modelPresetRef.current;
+        const recordCompleted = isRecordComplete(rec, knownDuration);
         next[v.id] = {
           videoId: v.id,
           cuesCount: rec.cues.length,
           processedSeconds: computeTotalCoveredSeconds(rec.processedWindows),
           duration: knownDuration,
-          completed: isTargetPreset && isRecordComplete(rec, knownDuration),
+          completed: isTargetPreset && recordCompleted,
+          recordCompleted,
           modelPreset: rec.modelPreset,
           isTargetPreset,
         };
@@ -263,22 +289,6 @@ export function useFolderCaptionPreloader({
     );
   }, [updateQueue]);
 
-  // Pause queue if the user switches Whisper model or translator engine while running.
-  const prevPresetRef = useRef(modelPreset);
-  const prevTranslatorRef = useRef(translatorEngine);
-  useEffect(() => {
-    if (
-      prevPresetRef.current !== modelPreset ||
-      prevTranslatorRef.current !== translatorEngine
-    ) {
-      prevPresetRef.current = modelPreset;
-      prevTranslatorRef.current = translatorEngine;
-      if (isQueueRunningRef.current) {
-        pauseQueue();
-      }
-    }
-  }, [modelPreset, translatorEngine, pauseQueue]);
-
   useEffect(() => {
     return () => {
       isQueueRunningRef.current = false;
@@ -292,18 +302,8 @@ export function useFolderCaptionPreloader({
     loopActiveRef.current = true;
     setQueueError(null);
 
-    const activePreset = modelPresetRef.current;
-
     try {
-      const controller = new AbortController();
-      abortControllerRef.current = controller;
-
-      await captionWorkerClient.initModels(activePreset, 'low', translatorEngineRef.current);
-      if (!isQueueRunningRef.current || modelPresetRef.current !== activePreset) {
-        return;
-      }
-
-      while (isQueueRunningRef.current && modelPresetRef.current === activePreset) {
+      while (isQueueRunningRef.current) {
         const nextItem = queueRef.current.find((item) => item.status === 'waiting');
         if (!nextItem) {
           isQueueRunningRef.current = false;
@@ -317,6 +317,10 @@ export function useFolderCaptionPreloader({
           continue;
         }
 
+        const itemPreset = nextItem.modelPreset ?? modelPresetRef.current;
+        const itemBeams = nextItem.numBeams ?? numBeamsRef.current ?? 4;
+        const itemTranslator = nextItem.translatorEngine ?? translatorEngineRef.current;
+
         const itemController = new AbortController();
         abortControllerRef.current = itemController;
         removedWhileProcessingRef.current.delete(nextItem.videoId);
@@ -324,7 +328,14 @@ export function useFolderCaptionPreloader({
         updateQueue((prev) =>
           prev.map((item) =>
             item.videoId === nextItem.videoId
-              ? { ...item, status: 'processing', error: undefined }
+              ? {
+                  ...item,
+                  status: 'processing',
+                  modelPreset: itemPreset,
+                  numBeams: itemBeams,
+                  translatorEngine: itemTranslator,
+                  error: undefined,
+                }
               : item,
           ),
         );
@@ -333,9 +344,14 @@ export function useFolderCaptionPreloader({
         let pendingTranslatePromise: Promise<void> = Promise.resolve();
 
         try {
+          await captionWorkerClient.initModels(itemPreset, 'low', itemTranslator);
+          if (itemController.signal.aborted || !isQueueRunningRef.current) {
+            throw new DOMException('Aborted', 'AbortError');
+          }
+
           const existing = await captionStore.get(liveVideo.id).catch(() => undefined);
           const matchingExisting =
-            existing && existing.modelPreset === activePreset ? existing : undefined;
+            existing && existing.modelPreset === itemPreset ? existing : undefined;
 
           if (isRecordComplete(matchingExisting, liveVideo.duration)) {
             updateQueue((prev) =>
@@ -409,8 +425,8 @@ export function useFolderCaptionPreloader({
               // Step A: Run Silero VAD + Whisper ASR on asrWorker with smart boundary splitting.
               const asrResult = await captionWorkerClient.transcribeChunk({
                 priority: 'low',
-                modelPreset: activePreset,
-                numBeams: numBeamsRef.current,
+                modelPreset: itemPreset,
+                numBeams: itemBeams,
                 chunkStartSec: segStart,
                 chunkEndSec: chunkEnd,
                 allowSmartSplit: nextRange.canSplit,
@@ -442,7 +458,7 @@ export function useFolderCaptionPreloader({
                   asrResult.segments.length > 0
                     ? await captionWorkerClient.translateSegments({
                         priority: 'low',
-                        translatorEngine: translatorEngineRef.current,
+                        translatorEngine: itemTranslator,
                         chunkStartSec: segStart,
                         segments: asrResult.segments,
                         contextBefore,
@@ -459,7 +475,7 @@ export function useFolderCaptionPreloader({
                 await captionStore
                   .put({
                     videoId: liveVideo.id,
-                    modelPreset: activePreset,
+                    modelPreset: itemPreset,
                     cues,
                     processedWindows: windows,
                     duration: totalDuration,
@@ -494,7 +510,7 @@ export function useFolderCaptionPreloader({
               await captionStore
                 .put({
                   videoId: liveVideo.id,
-                  modelPreset: activePreset,
+                  modelPreset: itemPreset,
                   cues,
                   processedWindows: windows,
                   duration: totalDuration,
@@ -604,10 +620,19 @@ export function useFolderCaptionPreloader({
   const enqueueVideos = useCallback(
     (
       targetVideos: LibraryVideo[],
-      options: { autoStart?: boolean; moveToFront?: boolean } = {},
+      options: {
+        autoStart?: boolean;
+        moveToFront?: boolean;
+        quality?: CaptionGenerationConfig;
+      } = {},
     ) => {
       if (targetVideos.length === 0) return;
-      const { autoStart = true, moveToFront = false } = options;
+      const { autoStart = true, moveToFront = false, quality } = options;
+      const targetQuality: CaptionGenerationConfig = quality ?? {
+        modelPreset: modelPresetRef.current,
+        numBeams: numBeamsRef.current ?? 4,
+        translatorEngine: translatorEngineRef.current,
+      };
 
       updateQueue((prev) => {
         const next = [...prev];
@@ -615,7 +640,10 @@ export function useFolderCaptionPreloader({
           const existingIdx = next.findIndex((item) => item.videoId === video.id);
           const summary = summaries[video.id];
           const initialPct =
-            summary && summary.isTargetPreset !== false && summary.duration && summary.duration > 0
+            summary &&
+            summary.modelPreset === targetQuality.modelPreset &&
+            summary.duration &&
+            summary.duration > 0
               ? Math.min(99, Math.round((summary.processedSeconds / summary.duration) * 100))
               : 0;
 
@@ -623,15 +651,39 @@ export function useFolderCaptionPreloader({
             const existing = next[existingIdx];
             if (existing.status === 'processing') continue;
 
+            const applyExplicitQuality = Boolean(quality);
+            const resolvedPreset = applyExplicitQuality
+              ? targetQuality.modelPreset
+              : (existing.modelPreset ?? targetQuality.modelPreset);
+            const resolvedBeams = applyExplicitQuality
+              ? targetQuality.numBeams
+              : (existing.numBeams ?? targetQuality.numBeams);
+            const resolvedTranslator = applyExplicitQuality
+              ? targetQuality.translatorEngine
+              : (existing.translatorEngine ?? targetQuality.translatorEngine);
+            const sameExistingPreset = resolvedPreset === existing.modelPreset;
+
             const updated: CaptionQueueItem =
               existing.status === 'done' || existing.status === 'error'
                 ? {
                     ...existing,
                     status: 'waiting',
-                    progressPct: existing.status === 'done' ? initialPct : existing.progressPct,
+                    modelPreset: resolvedPreset,
+                    numBeams: resolvedBeams,
+                    translatorEngine: resolvedTranslator,
+                    progressPct:
+                      existing.status === 'done' || !sameExistingPreset
+                        ? initialPct
+                        : existing.progressPct,
                     error: undefined,
                   }
-                : existing;
+                : {
+                    ...existing,
+                    modelPreset: resolvedPreset,
+                    numBeams: resolvedBeams,
+                    translatorEngine: resolvedTranslator,
+                    progressPct: sameExistingPreset ? existing.progressPct : initialPct,
+                  };
 
             if (moveToFront) {
               next.splice(existingIdx, 1);
@@ -648,6 +700,9 @@ export function useFolderCaptionPreloader({
               relativePath: video.relativePath,
               status: 'waiting',
               progressPct: initialPct,
+              modelPreset: targetQuality.modelPreset,
+              numBeams: targetQuality.numBeams,
+              translatorEngine: targetQuality.translatorEngine,
             };
             if (moveToFront) {
               const processingIdx = next.findIndex((item) => item.status === 'processing');
@@ -673,16 +728,52 @@ export function useFolderCaptionPreloader({
   );
 
   const enqueueVideo = useCallback(
-    (video: LibraryVideo, options?: { autoStart?: boolean; moveToFront?: boolean }) => {
+    (
+      video: LibraryVideo,
+      options?: { autoStart?: boolean; moveToFront?: boolean; quality?: CaptionGenerationConfig },
+    ) => {
       enqueueVideos([video], options);
     },
     [enqueueVideos],
   );
 
-  const enqueueFolder = useCallback(() => {
-    const uncached = videosRef.current.filter((v) => !summaries[v.id]?.completed);
-    enqueueVideos(uncached, { autoStart: true, moveToFront: false });
-  }, [enqueueVideos, summaries]);
+  const updateQueueItemQuality = useCallback(
+    (videoId: string, quality: CaptionGenerationConfig) => {
+      updateQueue((prev) =>
+        prev.map((item) => {
+          if (item.videoId !== videoId || item.status === 'processing') return item;
+          const summary = summaries[videoId];
+          const cachedPct =
+            summary &&
+            summary.modelPreset === quality.modelPreset &&
+            summary.duration &&
+            summary.duration > 0
+              ? Math.min(99, Math.round((summary.processedSeconds / summary.duration) * 100))
+              : 0;
+          return {
+            ...item,
+            modelPreset: quality.modelPreset,
+            numBeams: quality.numBeams,
+            translatorEngine: quality.translatorEngine,
+            ...(item.modelPreset !== quality.modelPreset ? { progressPct: cachedPct } : {}),
+          };
+        }),
+      );
+    },
+    [summaries, updateQueue],
+  );
+
+  const enqueueFolder = useCallback(
+    (quality?: CaptionGenerationConfig) => {
+      const targetPreset = quality?.modelPreset ?? modelPresetRef.current;
+      const uncached = videosRef.current.filter((v) => {
+        const s = summaries[v.id];
+        return !(s?.recordCompleted && s.modelPreset === targetPreset);
+      });
+      enqueueVideos(uncached, { autoStart: true, moveToFront: false, quality });
+    },
+    [enqueueVideos, summaries],
+  );
 
   const removeFromQueue = useCallback(
     (videoId: string) => {
@@ -841,6 +932,7 @@ export function useFolderCaptionPreloader({
     preloadSingleVideo: enqueueVideo,
     enqueueVideo,
     enqueueFolder,
+    updateQueueItemQuality,
     removeFromQueue,
     moveQueueItem,
     reorderQueue,

@@ -102,6 +102,12 @@ export function matchCaptionQualityProfile(
   return match ? match.id : 'custom';
 }
 
+export interface CaptionGenerationConfig {
+  modelPreset: WhisperModelPreset;
+  numBeams: CaptionBeamSize;
+  translatorEngine: TranslatorEngine;
+}
+
 export interface CaptionSettings {
   enabled: boolean;
   displayMode: CaptionDisplayMode;
@@ -140,6 +146,7 @@ export interface VideoCaptionSummary {
   processedSeconds: number;
   duration: number | null;
   completed: boolean;
+  recordCompleted?: boolean;
   modelPreset?: WhisperModelPreset;
   isTargetPreset?: boolean;
 }
@@ -152,6 +159,9 @@ export interface CaptionQueueItem {
   relativePath: string;
   status: CaptionQueueItemStatus;
   progressPct: number;
+  modelPreset?: WhisperModelPreset;
+  numBeams?: CaptionBeamSize;
+  translatorEngine?: TranslatorEngine;
   error?: string;
 }
 
