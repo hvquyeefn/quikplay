@@ -639,8 +639,8 @@ export default function App() {
                   onDurationKnown={handleDurationKnown}
                   onToggleCaptions={handleToggleCaptions}
                   onUpdateCaptionSettings={handleUpdateCaptionSettings}
-                  onQueueVideoSubtitles={(v) => {
-                    captionPreloader.enqueueVideo(v, { moveToFront: true });
+                  onQueueVideoSubtitles={(v, quality) => {
+                    captionPreloader.enqueueVideo(v, { moveToFront: true, quality });
                     if (!captionSettings.enabled) {
                       setCaptionSettings((prev) => ({ ...prev, enabled: true }));
                     }
@@ -714,7 +714,12 @@ export default function App() {
                               <span className="h-2.5 w-2.5 animate-spin rounded-full border-2 border-emerald-400/40 border-t-emerald-300" />
                               <span className="max-w-[260px] truncate tabular-nums">
                                 {captionPreloader.modelProgress
-                                  ? `Loading AI (${captionPreloader.modelProgress.stage === 'asr' ? captionSettings.modelPreset : 'EN→VI'}) ${captionPreloader.modelProgress.progress}%`
+                                  ? `Loading AI (${
+                                      captionPreloader.modelProgress.stage === 'asr'
+                                        ? (captionPreloader.queue.find((q) => q.status === 'processing')
+                                            ?.modelPreset ?? captionSettings.modelPreset)
+                                        : 'EN→VI'
+                                    }) ${captionPreloader.modelProgress.progress}%`
                                   : captionPreloader.preloadState.currentVideoName
                                     ? `${captionPreloader.preloadState.completedVideos + 1}/${captionPreloader.preloadState.totalVideos} · ${captionPreloader.preloadState.currentVideoName} (${captionPreloader.preloadState.currentVideoPct}%)`
                                     : 'Preparing...'}
@@ -733,7 +738,7 @@ export default function App() {
                               disabled={
                                 captionPreloader.readyVideosCount >= library.videos.length
                               }
-                              onClick={captionPreloader.preloadFolder}
+                              onClick={() => captionPreloader.preloadFolder()}
                               title="Add all uncached videos in this folder to the subtitle queue"
                               className={`flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition ${
                                 captionPreloader.readyVideosCount >= library.videos.length
@@ -758,6 +763,11 @@ export default function App() {
                         activeVideoId={activeVideo?.id ?? null}
                         captionSummaries={captionPreloader.summaries}
                         queuePositionMap={captionPreloader.queuePositionMap}
+                        defaultQuality={{
+                          modelPreset: captionSettings.modelPreset,
+                          numBeams: captionSettings.numBeams ?? 4,
+                          translatorEngine: captionSettings.translatorEngine ?? 'qwen-1.5b',
+                        }}
                         onSelect={handleSelectVideo}
                         onResetProgress={handleResetProgress}
                         onToggleWatchedFull={handleToggleWatchedFull}
@@ -816,6 +826,7 @@ export default function App() {
         isWasmFallback={captionPreloader.isWasmFallback}
         canAddFolder={captionPreloader.readyVideosCount < library.videos.length}
         onUpdateQuality={handleUpdateCaptionSettings}
+        onUpdateItemQuality={captionPreloader.updateQueueItemQuality}
         onStart={captionPreloader.startQueue}
         onPause={captionPreloader.pauseQueue}
         onAddFolder={captionPreloader.enqueueFolder}

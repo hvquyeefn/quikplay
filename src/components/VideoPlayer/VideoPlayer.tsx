@@ -5,7 +5,7 @@ import {
   type useVideoPlayer,
 } from '../../hooks/useVideoPlayer';
 import { useLiveCaptions } from '../../hooks/useLiveCaptions';
-import type { CaptionSettings } from '../../types/captions';
+import type { CaptionGenerationConfig, CaptionSettings } from '../../types/captions';
 import type { LibraryVideo, PlayerSizeSetting, VideoProgress } from '../../types/video';
 import { formatTime } from '../../utils/format';
 import { LiveCaptionOverlay } from './LiveCaptionOverlay';
@@ -38,7 +38,7 @@ interface VideoPlayerProps {
   onDurationKnown: (videoId: string, duration: number) => void;
   onToggleCaptions: () => void;
   onUpdateCaptionSettings: (patch: Partial<CaptionSettings>) => void;
-  onQueueVideoSubtitles?: (video: LibraryVideo) => void;
+  onQueueVideoSubtitles?: (video: LibraryVideo, quality?: CaptionGenerationConfig) => void;
   onResetAndQueueVideoSubtitles?: (video: LibraryVideo) => void;
   onRemoveFromSubQueue?: (videoId: string) => void;
 }
@@ -726,8 +726,8 @@ export function VideoPlayer({
                   }
                   onToggleCaptions={onToggleCaptions}
                   onUpdateCaptionSettings={onUpdateCaptionSettings}
-                  onQueueVideoSubtitles={() => {
-                    onQueueVideoSubtitles?.(video);
+                  onQueueVideoSubtitles={(quality) => {
+                    onQueueVideoSubtitles?.(video, quality);
                   }}
                   onRetranslateCaptions={() => {
                     void captions.retranslateVideoCaptions();

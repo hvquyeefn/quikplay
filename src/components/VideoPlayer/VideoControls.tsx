@@ -8,6 +8,7 @@ import {
   type CaptionDisplayMode,
   type CaptionEngineStatus,
   type CaptionFontSize,
+  type CaptionGenerationConfig,
   type CaptionModelProgress,
   type CaptionSettings,
   type WhisperModelPreset,
@@ -55,7 +56,7 @@ interface VideoControlsProps {
   onSizeChange: (preset: PlayerSizePreset) => void;
   onToggleCaptions: () => void;
   onUpdateCaptionSettings: (patch: Partial<CaptionSettings>) => void;
-  onQueueVideoSubtitles: () => void;
+  onQueueVideoSubtitles: (quality?: CaptionGenerationConfig) => void;
   onRetranslateCaptions: () => void;
   onResetCaptions: () => void;
   onDeleteCaptions: () => void;
@@ -701,7 +702,13 @@ export function VideoControls({
                     <button
                       type="button"
                       disabled={isVideoInQueue}
-                      onClick={onQueueVideoSubtitles}
+                      onClick={() =>
+                        onQueueVideoSubtitles({
+                          modelPreset: captionSettings.modelPreset,
+                          numBeams: captionSettings.numBeams ?? 4,
+                          translatorEngine: captionSettings.translatorEngine ?? 'qwen-1.5b',
+                        })
+                      }
                       className="w-full rounded-xl border border-emerald-500/35 bg-emerald-500/15 px-3 py-1.5 text-xs font-medium text-emerald-200 transition hover:bg-emerald-500/25 disabled:cursor-default disabled:opacity-60"
                     >
                       {isVideoInQueue
@@ -710,7 +717,7 @@ export function VideoControls({
                           ? `↑ Upgrade to ${captionSettings.modelPreset} in Sub Queue`
                           : captionCuesCount > 0 && !captionIsComplete
                             ? '+ Resume remaining in Sub Queue'
-                            : '+ Add this video to Sub Queue'}
+                            : '+ Add to Sub Queue (selected option)'}
                     </button>
                   )}
 

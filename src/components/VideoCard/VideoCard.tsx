@@ -1,6 +1,12 @@
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { useVideoPreview } from '../../hooks/useVideoPreview';
-import type { CaptionQueueItemStatus, VideoCaptionSummary } from '../../types/captions';
+import {
+  CAPTION_QUALITY_PROFILES,
+  matchCaptionQualityProfile,
+  type CaptionGenerationConfig,
+  type CaptionQueueItemStatus,
+  type VideoCaptionSummary,
+} from '../../types/captions';
 import type { LibraryVideo } from '../../types/video';
 import { formatTime } from '../../utils/format';
 
@@ -15,11 +21,15 @@ interface VideoCardProps {
   isActive: boolean;
   captionSummary?: VideoCaptionSummary;
   queueEntry?: VideoQueueEntry;
+  defaultQuality?: CaptionGenerationConfig;
   onSelect: (video: LibraryVideo) => void;
   onResetProgress: (videoId: string) => void;
   onToggleWatchedFull: (video: LibraryVideo) => void;
   onRequestDelete: (video: LibraryVideo) => void;
-  onEnqueueCaptions: (video: LibraryVideo, options?: { moveToFront?: boolean }) => void;
+  onEnqueueCaptions: (
+    video: LibraryVideo,
+    options?: { moveToFront?: boolean; quality?: CaptionGenerationConfig },
+  ) => void;
   onRemoveFromQueue: (videoId: string) => void;
   onResetCaptions: (video: LibraryVideo) => void;
   onDeleteCaptions: (videoId: string) => void;
@@ -30,6 +40,7 @@ export function VideoCard({
   isActive,
   captionSummary,
   queueEntry,
+  defaultQuality,
   onSelect,
   onResetProgress,
   onToggleWatchedFull,
@@ -46,6 +57,7 @@ export function VideoCard({
     captionSummary && (captionSummary.cuesCount > 0 || captionSummary.processedSeconds > 0),
   );
   const [menuOpen, setMenuOpen] = useState(false);
+  const [showQualityPicker, setShowQualityPicker] = useState(false);
   const menuContainerRef = useRef<HTMLDivElement>(null);
 
   const preview = useVideoPreview({
@@ -77,7 +89,10 @@ export function VideoCard({
   };
 
   useEffect(() => {
-    if (!menuOpen) return;
+    if (!menuOpen) {
+      setShowQualityPicker(false);
+      return;
+    }
 
     const handlePointerDown = (e: PointerEvent) => {
       if (menuContainerRef.current && !menuContainerRef.current.contains(e.target as Node)) {
@@ -311,7 +326,7 @@ export function VideoCard({
                 className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-medium text-neutral-300"
               >
                 {captionSummary.isTargetPreset === false
-                  ? `VI (${captionSummary.modelPreset})`
+                  ? `VI (${captionSummary.modelPreset})${captionSummary.recordCompleted ? ' ✓' : ''}`
                   : `VI ${formatTime(captionSummary.processedSeconds)}`}
               </span>
             ) : null}
@@ -344,7 +359,7 @@ export function VideoCard({
           {menuOpen && (
             <div
               role="menu"
-              className="absolute bottom-full right-0 z-30 mb-1.5 w-44 overflow-hidden rounded-card border border-base-700 bg-base-900 py-1 shadow-card animate-fadeIn"
+              className="absolute bottom-full right-0 z-30 mb-1.5 w-52 overflow-hidden rounded-card border border-base-700 bg-base-900 py-1 shadow-card animate-fadeIn"
             >
               <button
                 type="button"
@@ -371,63 +386,117 @@ export function VideoCard({
                 <span>{watchedFull ? 'Unmark watched' : 'Mark as watched'}</span>
               </button>
 
-              {!captionSummary?.completed && (
+              {isPreloadingCaptions ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onRemoveFromQueue(video.id);
+                  }}
+                  className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-amber-300 transition hover:bg-base-800"
+                >
+                  <span aria-hidden="true">■</span>
+                  <span>Stop sub generation</span>
+                </button>
+              ) : isQueued ? (
                 <>
-                  {isPreloadingCaptions ? (
+                  {(queueEntry?.position ?? 1) > 1 && (
                     <button
                       type="button"
                       role="menuitem"
                       onClick={() => {
                         setMenuOpen(false);
-                        onRemoveFromQueue(video.id);
+                        onEnqueueCaptions(video, { moveToFront: true });
                       }}
-                      className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-amber-300 transition hover:bg-base-800"
+                      className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-neutral-200 transition hover:bg-base-800"
                     >
-                      <span aria-hidden="true">■</span>
-                      <span>Stop sub generation</span>
+                      <span aria-hidden="true">⤒</span>
+                      <span>Move to next in queue</span>
                     </button>
-                  ) : isQueued ? (
-                    <>
-                      {(queueEntry?.position ?? 1) > 1 && (
+                  )}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onRemoveFromQueue(video.id);
+                    }}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-neutral-300 transition hover:bg-base-800"
+                  >
+                    <span aria-hidden="true">✕</span>
+                    <span>Remove from sub queue</span>
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => setShowQualityPicker((prev) => !prev)}
+                    className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs text-neutral-200 transition hover:bg-base-800"
+                  >
+                    <span className="flex items-center gap-2">
+                      <span aria-hidden="true">+</span>
+                      <span>{captionSummary?.completed ? 'Re-sub to queue' : 'Add to sub queue'}</span>
+                    </span>
+                    <span className="text-[10px] text-neutral-400">
+                      {showQualityPicker ? '▲' : '▾'}
+                    </span>
+                  </button>
+
+                  {showQualityPicker && (
+                    <div className="mx-2 mb-1 flex flex-col gap-0.5 rounded-lg border border-base-800 bg-base-950/90 p-1">
+                      {CAPTION_QUALITY_PROFILES.map((profile) => {
+                        const isDefault =
+                          defaultQuality && matchCaptionQualityProfile(defaultQuality) === profile.id;
+                        return (
+                          <button
+                            key={profile.id}
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setMenuOpen(false);
+                              onEnqueueCaptions(video, {
+                                quality: {
+                                  modelPreset: profile.modelPreset,
+                                  numBeams: profile.numBeams,
+                                  translatorEngine: profile.translatorEngine,
+                                },
+                              });
+                            }}
+                            className="flex w-full items-center justify-between rounded px-2 py-1 text-left transition hover:bg-emerald-500/20"
+                          >
+                            <span className="text-[11px] font-medium text-neutral-100">
+                              {profile.label}
+                            </span>
+                            <span
+                              className={`text-[9px] ${
+                                isDefault ? 'text-emerald-300' : 'text-neutral-400'
+                              }`}
+                            >
+                              {profile.modelPreset.replace('large-v3-', '')} · {profile.numBeams}x
+                            </span>
+                          </button>
+                        );
+                      })}
+                      {defaultQuality && matchCaptionQualityProfile(defaultQuality) === 'custom' && (
                         <button
                           type="button"
                           role="menuitem"
                           onClick={() => {
                             setMenuOpen(false);
-                            onEnqueueCaptions(video, { moveToFront: true });
+                            onEnqueueCaptions(video, { quality: defaultQuality });
                           }}
-                          className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-neutral-200 transition hover:bg-base-800"
+                          className="flex w-full items-center justify-between rounded px-2 py-1 text-left transition hover:bg-emerald-500/20"
                         >
-                          <span aria-hidden="true">⤒</span>
-                          <span>Move to next in queue</span>
+                          <span className="text-[11px] font-medium text-amber-200">Custom</span>
+                          <span className="text-[9px] text-neutral-400">
+                            {defaultQuality.modelPreset} · {defaultQuality.numBeams}x
+                          </span>
                         </button>
                       )}
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          setMenuOpen(false);
-                          onRemoveFromQueue(video.id);
-                        }}
-                        className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-neutral-300 transition hover:bg-base-800"
-                      >
-                        <span aria-hidden="true">✕</span>
-                        <span>Remove from sub queue</span>
-                      </button>
-                    </>
-                  ) : (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setMenuOpen(false);
-                        onEnqueueCaptions(video);
-                      }}
-                      className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-neutral-200 transition hover:bg-base-800"
-                    >
-                      <span aria-hidden="true">+</span>
-                      <span>Add to sub queue</span>
-                    </button>
+                    </div>
                   )}
                 </>
               )}

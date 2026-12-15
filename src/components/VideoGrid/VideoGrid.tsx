@@ -1,4 +1,4 @@
-import type { VideoCaptionSummary } from '../../types/captions';
+import type { CaptionGenerationConfig, VideoCaptionSummary } from '../../types/captions';
 import type { LibraryVideo } from '../../types/video';
 import { VideoCard, type VideoQueueEntry } from '../VideoCard/VideoCard';
 
@@ -7,11 +7,15 @@ interface VideoGridProps {
   activeVideoId: string | null;
   captionSummaries: Record<string, VideoCaptionSummary>;
   queuePositionMap: Record<string, VideoQueueEntry>;
+  defaultQuality?: CaptionGenerationConfig;
   onSelect: (video: LibraryVideo) => void;
   onResetProgress: (videoId: string) => void;
   onToggleWatchedFull: (video: LibraryVideo) => void;
   onRequestDelete: (video: LibraryVideo) => void;
-  onEnqueueCaptions: (video: LibraryVideo, options?: { moveToFront?: boolean }) => void;
+  onEnqueueCaptions: (
+    video: LibraryVideo,
+    options?: { moveToFront?: boolean; quality?: CaptionGenerationConfig },
+  ) => void;
   onRemoveFromQueue: (videoId: string) => void;
   onResetCaptions: (video: LibraryVideo) => void;
   onDeleteCaptions: (videoId: string) => void;
@@ -22,6 +26,7 @@ export function VideoGrid({
   activeVideoId,
   captionSummaries,
   queuePositionMap,
+  defaultQuality,
   onSelect,
   onResetProgress,
   onToggleWatchedFull,
@@ -40,6 +45,7 @@ export function VideoGrid({
           isActive={video.id === activeVideoId}
           captionSummary={captionSummaries[video.id]}
           queueEntry={queuePositionMap[video.id]}
+          defaultQuality={defaultQuality}
           onSelect={onSelect}
           onResetProgress={onResetProgress}
           onToggleWatchedFull={onToggleWatchedFull}

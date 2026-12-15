@@ -4,6 +4,7 @@ import {
   TRANSLATOR_ENGINE_OPTIONS,
   matchCaptionQualityProfile,
   type CaptionBeamSize,
+  type CaptionGenerationConfig,
   type CaptionModelProgress,
   type CaptionQueueItem,
   type CaptionSettings,
@@ -24,9 +25,10 @@ interface CaptionQueuePanelProps {
   isWasmFallback?: boolean;
   canAddFolder: boolean;
   onUpdateQuality?: (patch: Partial<CaptionSettings>) => void;
+  onUpdateItemQuality?: (videoId: string, quality: CaptionGenerationConfig) => void;
   onStart: () => void;
   onPause: () => void;
-  onAddFolder: () => void;
+  onAddFolder: (quality?: CaptionGenerationConfig) => void;
   onMoveItem: (videoId: string, direction: 'up' | 'down' | 'top' | 'bottom') => void;
   onReorder: (fromVideoId: string, toVideoId: string) => void;
   onRemoveItem: (videoId: string) => void;
@@ -48,6 +50,7 @@ export function CaptionQueuePanel({
   isWasmFallback = false,
   canAddFolder,
   onUpdateQuality,
+  onUpdateItemQuality,
   onStart,
   onPause,
   onAddFolder,
@@ -66,6 +69,7 @@ export function CaptionQueuePanel({
   }
 
   const activeItem = queue.find((item) => item.status === 'processing') ?? null;
+  const activePreset = activeItem?.modelPreset ?? modelPreset;
   const waitingCount = queue.filter((item) => item.status === 'waiting').length;
   const doneCount = queue.filter((item) => item.status === 'done').length;
   const processingIdx = queue.findIndex((item) => item.status === 'processing');
@@ -95,7 +99,7 @@ export function CaptionQueuePanel({
                 Sub Queue ({queue.length})
               </h3>
               <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-medium text-neutral-300">
-                {modelPreset}
+                {activePreset}
               </span>
             </div>
             <button
@@ -113,7 +117,8 @@ export function CaptionQueuePanel({
             <div className="flex items-center gap-2 border-b border-base-800 bg-emerald-500/10 px-3.5 py-1.5 text-[11px] text-emerald-200">
               <span className="h-3 w-3 shrink-0 animate-spin rounded-full border-2 border-emerald-400/40 border-t-emerald-300" />
               <span className="truncate">
-                Loading {modelProgress.stage === 'asr' ? `Whisper (${modelPreset})` : 'EN→VI translator'}{' '}
+                Loading{' '}
+                {modelProgress.stage === 'asr' ? `Whisper (${activePreset})` : 'EN→VI translator'}{' '}
                 {modelProgress.progress > 0 ? `${modelProgress.progress}%` : '...'}
               </span>
             </div>
@@ -135,7 +140,7 @@ export function CaptionQueuePanel({
           {onUpdateQuality && (
             <div className="border-b border-base-800 bg-base-950/40 px-3.5 py-2">
               <div className="mb-1 flex items-center justify-between text-[10px] text-neutral-400">
-                <span>Subtitle Quality</span>
+                <span>Default for new items</span>
                 <span className="truncate text-neutral-300">
                   {modelPreset} · {numBeams}x ·{' '}
                   {TRANSLATOR_ENGINE_OPTIONS.find((t) => t.value === translatorEngine)?.label ??
@@ -200,7 +205,13 @@ export function CaptionQueuePanel({
               {canAddFolder && (
                 <button
                   type="button"
-                  onClick={onAddFolder}
+                  onClick={() =>
+                    onAddFolder({
+                      modelPreset,
+                      numBeams,
+                      translatorEngine,
+                    })
+                  }
                   className="rounded-lg border border-base-700 px-2.5 py-1 text-[11px] text-neutral-200 transition hover:bg-white/10"
                 >
                   + Add folder
@@ -330,7 +341,7 @@ export function CaptionQueuePanel({
                           </p>
                         </div>
 
-                        <div className="mt-0.5 flex items-center gap-2 text-[10px] text-neutral-400">
+                        <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] text-neutral-400">
                           {isProcessing && (
                             <span className="tabular-nums text-emerald-300">
                               Generating {item.progressPct}%
@@ -349,6 +360,62 @@ export function CaptionQueuePanel({
                               {item.error || 'Error'}
                             </span>
                           )}
+                          {(() => {
+                            const itemPreset = item.modelPreset ?? modelPreset;
+                            const itemBeams = item.numBeams ?? numBeams;
+                            const itemTranslator = item.translatorEngine ?? translatorEngine;
+                            const profileId = matchCaptionQualityProfile({
+                              modelPreset: itemPreset,
+                              numBeams: itemBeams,
+                              translatorEngine: itemTranslator,
+                            });
+                            const profileLabel =
+                              CAPTION_QUALITY_PROFILES.find((p) => p.id === profileId)?.label ??
+                              itemPreset;
+
+                            if ((isWaiting || isError) && onUpdateItemQuality) {
+                              return (
+                                <select
+                                  aria-label={`Subtitle quality for ${item.name}`}
+                                  value={profileId}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onChange={(e) => {
+                                    const picked = CAPTION_QUALITY_PROFILES.find(
+                                      (p) => p.id === e.target.value,
+                                    );
+                                    if (!picked) return;
+                                    onUpdateItemQuality(item.videoId, {
+                                      modelPreset: picked.modelPreset,
+                                      numBeams: picked.numBeams,
+                                      translatorEngine: picked.translatorEngine,
+                                    });
+                                  }}
+                                  title={`${itemPreset} · Beam ${itemBeams}x · ${itemTranslator}`}
+                                  className="cursor-pointer rounded bg-white/10 px-1.5 py-0.5 text-[9px] font-medium text-neutral-200 outline-none transition hover:bg-white/15"
+                                >
+                                  {profileId === 'custom' && (
+                                    <option value="custom" className="bg-neutral-900">
+                                      Custom ({itemPreset})
+                                    </option>
+                                  )}
+                                  {CAPTION_QUALITY_PROFILES.map((p) => (
+                                    <option key={p.id} value={p.id} className="bg-neutral-900">
+                                      {p.label} ({p.modelPreset})
+                                    </option>
+                                  ))}
+                                </select>
+                              );
+                            }
+
+                            return (
+                              <span
+                                title={`${itemPreset} · Beam ${itemBeams}x · ${itemTranslator}`}
+                                className="rounded bg-white/10 px-1.5 py-0.5 text-[9px] font-medium text-neutral-300"
+                              >
+                                {profileLabel}
+                              </span>
+                            );
+                          })()}
                           {folderHint && (
                             <span className="truncate text-neutral-500">· {folderHint}</span>
                           )}
