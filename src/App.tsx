@@ -399,7 +399,6 @@ export default function App() {
   );
 
   const captionPreloader = useFolderCaptionPreloader({
-    videos: library.videos,
     allVideos: library.allVideos,
     isScanning: library.isScanning,
     modelPreset: captionSettings.modelPreset,
@@ -778,7 +777,7 @@ export default function App() {
                             </span>
                           </button>
 
-                          {captionPreloader.preloadState.isRunning ? (
+                          {captionPreloader.preloadState.isRunning && (
                             <div className="flex items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-xs text-emerald-200">
                               <span className="h-2.5 w-2.5 animate-spin rounded-full border-2 border-emerald-400/40 border-t-emerald-300" />
                               <span className="max-w-[260px] truncate tabular-nums">
@@ -801,29 +800,6 @@ export default function App() {
                                 Pause
                               </button>
                             </div>
-                          ) : (
-                            <button
-                              type="button"
-                              disabled={
-                                captionPreloader.readyVideosCount >= library.videos.length
-                              }
-                              onClick={() => captionPreloader.preloadFolder()}
-                              title="Add all uncached videos in this folder to the subtitle queue"
-                              className={`flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition ${
-                                captionPreloader.readyVideosCount >= library.videos.length
-                                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300 cursor-default'
-                                  : 'border-base-700 bg-base-800 text-neutral-200 hover:border-neutral-400 hover:bg-base-700 hover:text-white'
-                              }`}
-                            >
-                              <span>
-                                {captionPreloader.readyVideosCount >= library.videos.length
-                                  ? 'All Việt Sub Ready ✓'
-                                  : 'Preload Việt Sub'}
-                              </span>
-                              <span className="tabular-nums text-[11px] text-neutral-400">
-                                {captionPreloader.readyVideosCount}/{library.videos.length}
-                              </span>
-                            </button>
                           )}
                         </div>
                       </div>
@@ -908,11 +884,9 @@ export default function App() {
         modelProgress={captionPreloader.modelProgress}
         error={captionPreloader.preloadState.error}
         isWasmFallback={captionPreloader.isWasmFallback}
-        canAddFolder={captionPreloader.readyVideosCount < library.videos.length}
         onUpdateItemQuality={captionPreloader.updateQueueItemQuality}
         onStart={captionPreloader.startQueue}
         onPause={captionPreloader.pauseQueue}
-        onAddFolder={captionPreloader.enqueueFolder}
         onMoveItem={captionPreloader.moveQueueItem}
         onReorder={captionPreloader.reorderQueue}
         onRemoveItem={captionPreloader.removeFromQueue}

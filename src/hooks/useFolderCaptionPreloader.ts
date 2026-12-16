@@ -111,7 +111,6 @@ function loadPersistedQueueState(): PersistedQueuePayload {
 }
 
 interface UseFolderCaptionPreloaderOptions {
-  videos: LibraryVideo[];
   allVideos: LibraryVideo[];
   isScanning: boolean;
   modelPreset: WhisperModelPreset;
@@ -121,7 +120,6 @@ interface UseFolderCaptionPreloaderOptions {
 }
 
 export function useFolderCaptionPreloader({
-  videos,
   allVideos,
   isScanning,
   modelPreset,
@@ -166,8 +164,6 @@ export function useFolderCaptionPreloader({
   numBeamsRef.current = numBeams;
   const translatorEngineRef = useRef<TranslatorEngine>(translatorEngine);
   translatorEngineRef.current = translatorEngine;
-  const videosRef = useRef(videos);
-  videosRef.current = videos;
   const allVideosRef = useRef(allVideos);
   allVideosRef.current = allVideos;
   const onDurationKnownRef = useRef(onDurationKnown);
@@ -806,24 +802,6 @@ export function useFolderCaptionPreloader({
     [summaries, updateQueue],
   );
 
-  const enqueueFolder = useCallback(
-    (quality?: CaptionGenerationConfig) => {
-      const targetTrackId = getCaptionTrackId(
-        quality ?? {
-          modelPreset: modelPresetRef.current,
-          numBeams: numBeamsRef.current,
-          translatorEngine: translatorEngineRef.current,
-        },
-      );
-      const uncached = videosRef.current.filter((v) => {
-        const s = summaries[v.id];
-        return !s?.tracks.some((t) => t.trackId === targetTrackId && t.completed);
-      });
-      enqueueVideos(uncached, { autoStart: true, moveToFront: false, quality });
-    },
-    [enqueueVideos, summaries],
-  );
-
   const removeFromQueue = useCallback(
     (videoId: string) => {
       const target = queueRef.current.find((item) => item.videoId === videoId);
@@ -973,14 +951,6 @@ export function useFolderCaptionPreloader({
     [deleteCaptionsForVideo, enqueueVideos],
   );
 
-  const readyVideosCount = useMemo(() => {
-    let count = 0;
-    for (const v of videos) {
-      if (summaries[v.id]?.completed) count += 1;
-    }
-    return count;
-  }, [videos, summaries]);
-
   const queuePositionMap = useMemo(() => {
     const map: Record<string, { position: number; status: CaptionQueueItem['status']; progressPct: number }> = {};
     let waitingPos = 1;
@@ -1016,17 +986,14 @@ export function useFolderCaptionPreloader({
 
   return {
     summaries,
-    readyVideosCount,
     queue,
     queuePositionMap,
     isQueueRunning,
     preloadState,
     modelProgress,
     isWasmFallback,
-    preloadFolder: enqueueFolder,
     preloadSingleVideo: enqueueVideo,
     enqueueVideo,
-    enqueueFolder,
     updateQueueItemQuality,
     removeFromQueue,
     moveQueueItem,

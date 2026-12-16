@@ -24,11 +24,9 @@ interface CaptionQueuePanelProps {
   modelProgress: CaptionModelProgress | null;
   error: string | null;
   isWasmFallback?: boolean;
-  canAddFolder: boolean;
   onUpdateItemQuality?: (videoId: string, quality: CaptionGenerationConfig) => void;
   onStart: () => void;
   onPause: () => void;
-  onAddFolder: (quality?: CaptionGenerationConfig) => void;
   onMoveItem: (videoId: string, direction: 'up' | 'down' | 'top' | 'bottom') => void;
   onReorder: (fromVideoId: string, toVideoId: string) => void;
   onRemoveItem: (videoId: string) => void;
@@ -49,11 +47,9 @@ export function CaptionQueuePanel({
   modelProgress,
   error,
   isWasmFallback = false,
-  canAddFolder,
   onUpdateItemQuality,
   onStart,
   onPause,
-  onAddFolder,
   onMoveItem,
   onReorder,
   onRemoveItem,
@@ -155,22 +151,6 @@ export function CaptionQueuePanel({
                   className="rounded-lg bg-emerald-500/20 px-2.5 py-1 text-[11px] font-medium text-emerald-200 transition hover:bg-emerald-500/30 disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   Start ({waitingCount})
-                </button>
-              )}
-
-              {canAddFolder && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    onAddFolder({
-                      modelPreset,
-                      numBeams,
-                      translatorEngine,
-                    })
-                  }
-                  className="rounded-lg border border-base-700 px-2.5 py-1 text-[11px] text-neutral-200 transition hover:bg-white/10"
-                >
-                  + Add folder
                 </button>
               )}
             </div>
