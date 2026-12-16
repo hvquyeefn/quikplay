@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { VideoAudioExtractor } from '../services/audioExtractor';
+import {
+  VideoAudioExtractor,
+  type ExtractedAudioChunk,
+} from '../services/audioExtractor';
 import { captionWorkerClient } from '../services/captionWorkerClient';
 import { captionStore } from '../services/indexedDb';
 import { saveSyncedPref, subscribeRemoteDbUpdate } from '../services/sharedDbSync';
@@ -568,6 +571,13 @@ export function useFolderCaptionPreloader({
             );
           };
 
+          let prefetchedChunk: {
+            start: number;
+            end: number;
+            promise: Promise<ExtractedAudioChunk>;
+          } | null = null;
+          const rawAudioOpts = { rawUncompressed: itemPreset === 'mlx-large-v3' };
+
           while (cursor < totalDuration - 0.05) {
             if (itemController.signal.aborted || !isQueueRunningRef.current) {
               throw new DOMException('Aborted', 'AbortError');
@@ -584,15 +594,45 @@ export function useFolderCaptionPreloader({
             const segStart = nextRange.start;
             const chunkEnd = nextRange.end;
 
-            const extracted = await extractor.extractChunk(segStart, chunkEnd, {
-              rawUncompressed: itemPreset === 'mlx-large-v3',
-            });
+            const extracted =
+              prefetchedChunk &&
+              Math.abs(prefetchedChunk.start - segStart) < 0.01 &&
+              Math.abs(prefetchedChunk.end - chunkEnd) < 0.01
+                ? await prefetchedChunk.promise
+                : await extractor.extractChunk(segStart, chunkEnd, rawAudioOpts);
+            prefetchedChunk = null;
+
             if (itemController.signal.aborted || !isQueueRunningRef.current) {
               throw new DOMException('Aborted', 'AbortError');
             }
 
             if (extracted.hasSpeechEnergy && extracted.audio.length > 0) {
-              // Step A: Run Silero VAD + Whisper ASR on asrWorker (or MLX Large-v3 + Demucs local server).
+              // Prefetch next chunk's decoded PCM on browser thread while Python MLX GPU runs ASR!
+              const projectedWindows = mergeWindows([
+                ...plannedWindows,
+                { start: segStart, end: chunkEnd },
+              ]);
+              const upcomingRange = findNextUncoveredRange(
+                projectedWindows,
+                chunkEnd,
+                totalDuration,
+                PRELOAD_MAX_CHUNK_SEC,
+              );
+              if (upcomingRange && extractor) {
+                const p = extractor.extractChunk(
+                  upcomingRange.start,
+                  upcomingRange.end,
+                  rawAudioOpts,
+                );
+                p.catch(() => {});
+                prefetchedChunk = {
+                  start: upcomingRange.start,
+                  end: upcomingRange.end,
+                  promise: p,
+                };
+              }
+
+              // Step A: Run MLX Large-v3 + Demucs local server.
               const asrResult = await captionWorkerClient.transcribeChunk({
                 priority: 'low',
                 modelPreset: itemPreset,
@@ -600,6 +640,7 @@ export function useFolderCaptionPreloader({
                 chunkStartSec: segStart,
                 chunkEndSec: chunkEnd,
                 allowSmartSplit: itemPreset === 'mlx-large-v3' ? false : nextRange.canSplit,
+                videoId: liveVideo.id,
                 audio: extracted.audio,
                 signal: itemController.signal,
               });

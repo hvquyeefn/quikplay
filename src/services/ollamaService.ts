@@ -165,6 +165,7 @@ export async function chatWithOllama(options: {
       model: options.model,
       messages: options.messages,
       stream: false,
+      keep_alive: '30m',
       options: {
         temperature: 0.1,
         num_predict: options.maxTokens ?? 520,
@@ -198,13 +199,15 @@ export interface TranslationContextPair {
 }
 
 const SUBTITLE_TRANSLATOR_SYSTEM_PROMPT =
-  'You are a professional multilingual movie subtitle translator translating spoken dialogue (English, Japanese, Korean, Chinese, European, etc.) into Vietnamese.\n' +
-  'Rules:\n' +
-  '1. Translate EVERY line into natural, conversational spoken Vietnamese matching dialogue pronouns (anh/em, tôi/bạn, ông/bà, etc.) from context. If a line is already Vietnamese, refine/keep it natural.\n' +
-  '2. Output ONLY numbered Vietnamese lines matching input indices. NO foreign/English leftovers, NO Chinese/Japanese characters, NO notes, NO parentheses added, NO extra symbols.\n' +
-  'Example:\n' +
-  'Input:\n[1] Come on, we have to leave now.\n[2] Are you serious?\n' +
-  'Output:\n[1] Nhanh lên, chúng ta phải đi ngay bây giờ.\n[2] Anh nói thật đấy à?';
+  'Multilingual-to-Vietnamese movie subtitle translator.\n' +
+  'Rules: Translate every line into natural spoken Vietnamese matching context pronouns (anh/em, tôi/bạn, ông/bà). ' +
+  'Output ONLY numbered lines [1]..[N]. No English/CJK leftovers, no notes, no added parentheses.\n' +
+  'Example:\n[1] Nhanh lên, chúng ta phải đi ngay.\n[2] Anh nói thật đấy à?';
+
+function isTrivialPassthroughCue(text: string): boolean {
+  const trimmed = text.trim();
+  return !trimmed || /^[\d\s.,!?:;+\-–—…'"()/%$€£¥]+$/.test(trimmed);
+}
 
 export async function translateLinesWithOllama(options: {
   config: OllamaConfig;
@@ -215,55 +218,108 @@ export async function translateLinesWithOllama(options: {
   signal?: AbortSignal;
 }): Promise<string[]> {
   if (options.texts.length === 0) return [];
-  const BATCH_SIZE = 6;
+  // Batch 12 lines per request to halve repeated system-prompt prefill passes on Metal GPU.
+  const BATCH_SIZE = 12;
   const output: string[] = [];
   let rollingPairs: TranslationContextPair[] =
     options.contextPairs && options.contextPairs.length > 0
-      ? options.contextPairs.slice(-3)
-      : (options.contextBefore ?? []).slice(-3).map((en) => ({ en, vi: '' }));
+      ? options.contextPairs.slice(-2)
+      : (options.contextBefore ?? []).slice(-2).map((en) => ({ en, vi: '' }));
 
   for (let offset = 0; offset < options.texts.length; offset += BATCH_SIZE) {
     if (options.signal?.aborted) {
       throw new DOMException('Aborted', 'AbortError');
     }
     const batch = options.texts.slice(offset, offset + BATCH_SIZE);
-    const contextBlock =
-      rollingPairs.length > 0
-        ? `Previous dialogue (for pronoun & tone continuity only, do NOT output):\n${rollingPairs
-            .map((p) => (p.vi ? `- "${p.en}" => "${p.vi}"` : `- "${p.en}"`))
-            .join('\n')}\n\n`
-        : '';
-
-    const numberedInput = batch.map((t, idx) => `[${idx + 1}] ${t}`).join('\n');
-    const assistantText = await chatWithOllama({
-      config: options.config,
-      model: options.model,
-      signal: options.signal,
-      maxTokens: Math.min(560, batch.length * 92 + 56),
-      messages: [
-        { role: 'system', content: SUBTITLE_TRANSLATOR_SYSTEM_PROMPT },
-        {
-          role: 'user',
-          content: `${contextBlock}Translate these ${batch.length} lines to Vietnamese:\n${numberedInput}`,
-        },
-      ],
-    });
-
-    const parsed = parseNumberedTranslations(assistantText, batch.length);
     const validated: Array<string | null> = new Array(batch.length).fill(null);
-    const retryIndices: number[] = [];
+    const activeIndices: number[] = [];
 
     for (let i = 0; i < batch.length; i++) {
-      const candidate = parsed[i];
-      const cleaned = candidate ? finalizeVietnameseCandidate(candidate) : null;
-      if (cleaned && !isLikelyUntranslatedEnglish(cleaned, batch[i])) {
-        validated[i] = cleaned;
+      if (isTrivialPassthroughCue(batch[i])) {
+        validated[i] = batch[i].trim();
       } else {
-        retryIndices.push(i);
+        activeIndices.push(i);
       }
     }
 
-    for (const idx of retryIndices) {
+    let parsed: Array<string | null> = [];
+    const retryIndices: number[] = [];
+
+    if (activeIndices.length > 0) {
+      const contextBlock =
+        rollingPairs.length > 0
+          ? `Context (do NOT output):\n${rollingPairs
+              .map((p) => (p.vi ? `- "${p.en}" => "${p.vi}"` : `- "${p.en}"`))
+              .join('\n')}\n\n`
+          : '';
+
+      const numberedInput = activeIndices.map((srcIdx, k) => `[${k + 1}] ${batch[srcIdx]}`).join('\n');
+      const assistantText = await chatWithOllama({
+        config: options.config,
+        model: options.model,
+        signal: options.signal,
+        maxTokens: Math.min(960, activeIndices.length * 76 + 48),
+        messages: [
+          { role: 'system', content: SUBTITLE_TRANSLATOR_SYSTEM_PROMPT },
+          {
+            role: 'user',
+            content: `${contextBlock}Translate ${activeIndices.length} lines to Vietnamese:\n${numberedInput}`,
+          },
+        ],
+      });
+
+      parsed = parseNumberedTranslations(assistantText, activeIndices.length);
+      for (let k = 0; k < activeIndices.length; k++) {
+        const batchIdx = activeIndices[k];
+        const candidate = parsed[k];
+        const cleaned = candidate ? finalizeVietnameseCandidate(candidate) : null;
+        if (cleaned && !isLikelyUntranslatedEnglish(cleaned, batch[batchIdx])) {
+          validated[batchIdx] = cleaned;
+        } else {
+          retryIndices.push(batchIdx);
+        }
+      }
+    }
+
+    // If multiple lines failed validation, retry them together in ONE compact call instead of N sequential calls.
+    let remainingRetries = retryIndices;
+    if (remainingRetries.length >= 2) {
+      if (options.signal?.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
+      try {
+        const retryInput = remainingRetries.map((bIdx, k) => `[${k + 1}] ${batch[bIdx]}`).join('\n');
+        const batchRetryText = await chatWithOllama({
+          config: options.config,
+          model: options.model,
+          signal: options.signal,
+          maxTokens: Math.min(480, remainingRetries.length * 80 + 32),
+          messages: [
+            { role: 'system', content: SUBTITLE_TRANSLATOR_SYSTEM_PROMPT },
+            {
+              role: 'user',
+              content: `Translate ${remainingRetries.length} lines strictly to Vietnamese:\n${retryInput}`,
+            },
+          ],
+        });
+        const retryParsed = parseNumberedTranslations(batchRetryText, remainingRetries.length);
+        const stillFailed: number[] = [];
+        for (let k = 0; k < remainingRetries.length; k++) {
+          const bIdx = remainingRetries[k];
+          const cleaned = retryParsed[k] ? finalizeVietnameseCandidate(retryParsed[k]!) : null;
+          if (cleaned && !isLikelyUntranslatedEnglish(cleaned, batch[bIdx])) {
+            validated[bIdx] = cleaned;
+          } else {
+            stillFailed.push(bIdx);
+          }
+        }
+        remainingRetries = stillFailed;
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') throw err;
+      }
+    }
+
+    for (const idx of remainingRetries) {
       if (options.signal?.aborted) {
         throw new DOMException('Aborted', 'AbortError');
       }
@@ -272,35 +328,35 @@ export async function translateLinesWithOllama(options: {
           config: options.config,
           model: options.model,
           signal: options.signal,
-          maxTokens: 120,
+          maxTokens: 110,
           messages: [
             {
               role: 'system',
               content:
-                'Translate this single movie subtitle line (any source language) into natural spoken Vietnamese. Output ONLY the Vietnamese translation, nothing else.',
+                'Translate this subtitle line into natural spoken Vietnamese. Output ONLY the Vietnamese text.',
             },
             { role: 'user', content: batch[idx] },
           ],
         });
         const singleCleaned = finalizeVietnameseCandidate(singleReply);
-        if (singleCleaned && !isLikelyUntranslatedEnglish(singleCleaned, batch[idx])) {
-          validated[idx] = singleCleaned;
-        } else if (singleCleaned) {
+        if (singleCleaned) {
           validated[idx] = singleCleaned;
         }
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') throw err;
-        // Keep fallback text if single retry fails cleanly
       }
     }
 
     const batchPairs: TranslationContextPair[] = [];
     for (let i = 0; i < batch.length; i++) {
-      const resolvedVi = validated[i] ?? finalizeVietnameseCandidate(parsed[i] ?? '') ?? batch[i];
+      const activePos = activeIndices.indexOf(i);
+      const fallbackParsed =
+        activePos >= 0 && parsed[activePos] ? finalizeVietnameseCandidate(parsed[activePos]!) : null;
+      const resolvedVi = validated[i] ?? fallbackParsed ?? batch[i];
       output.push(resolvedVi);
       batchPairs.push({ en: batch[i], vi: resolvedVi });
     }
-    rollingPairs = [...rollingPairs, ...batchPairs].slice(-3);
+    rollingPairs = [...rollingPairs, ...batchPairs].slice(-2);
   }
 
   return output;
