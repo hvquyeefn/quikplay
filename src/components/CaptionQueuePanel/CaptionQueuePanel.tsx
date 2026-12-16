@@ -1,13 +1,11 @@
 import { useState } from 'react';
 import {
   CAPTION_QUALITY_PROFILES,
-  TRANSLATOR_ENGINE_OPTIONS,
   matchCaptionQualityProfile,
   type CaptionBeamSize,
   type CaptionGenerationConfig,
   type CaptionModelProgress,
   type CaptionQueueItem,
-  type CaptionSettings,
   type TranslatorEngine,
   type VideoCaptionSummary,
   type WhisperModelPreset,
@@ -27,7 +25,6 @@ interface CaptionQueuePanelProps {
   error: string | null;
   isWasmFallback?: boolean;
   canAddFolder: boolean;
-  onUpdateQuality?: (patch: Partial<CaptionSettings>) => void;
   onUpdateItemQuality?: (videoId: string, quality: CaptionGenerationConfig) => void;
   onStart: () => void;
   onPause: () => void;
@@ -53,7 +50,6 @@ export function CaptionQueuePanel({
   error,
   isWasmFallback = false,
   canAddFolder,
-  onUpdateQuality,
   onUpdateItemQuality,
   onStart,
   onPause,
@@ -141,50 +137,6 @@ export function CaptionQueuePanel({
           )}
 
           {/* Controls toolbar */}
-          {onUpdateQuality && (
-            <div className="border-b border-base-800 bg-base-950/40 px-3.5 py-2">
-              <div className="mb-1 flex items-center justify-between text-[10px] text-neutral-400">
-                <span>Default for new items</span>
-                <span className="truncate text-neutral-300">
-                  {modelPreset} · {numBeams}x ·{' '}
-                  {TRANSLATOR_ENGINE_OPTIONS.find((t) => t.value === translatorEngine)?.label ??
-                    translatorEngine}
-                </span>
-              </div>
-              <div className="grid grid-cols-4 gap-1 rounded-lg bg-base-950/80 p-0.5">
-                {CAPTION_QUALITY_PROFILES.map((profile) => {
-                  const activeProfile = matchCaptionQualityProfile({
-                    modelPreset,
-                    numBeams,
-                    translatorEngine,
-                  });
-                  const isActive = activeProfile === profile.id;
-                  return (
-                    <button
-                      key={profile.id}
-                      type="button"
-                      title={profile.hint}
-                      onClick={() =>
-                        onUpdateQuality({
-                          modelPreset: profile.modelPreset,
-                          numBeams: profile.numBeams,
-                          translatorEngine: profile.translatorEngine,
-                        })
-                      }
-                      className={`rounded-md px-1.5 py-1 text-[10px] font-medium transition ${
-                        isActive
-                          ? 'bg-emerald-500/25 text-emerald-200 ring-1 ring-emerald-500/40'
-                          : 'text-neutral-300 hover:bg-white/5 hover:text-white'
-                      }`}
-                    >
-                      {profile.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
           <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-base-800 px-3.5 py-2">
             <div className="flex items-center gap-1.5">
               {isRunning ? (

@@ -834,7 +834,6 @@ export default function App() {
         error={captionPreloader.preloadState.error}
         isWasmFallback={captionPreloader.isWasmFallback}
         canAddFolder={captionPreloader.readyVideosCount < library.videos.length}
-        onUpdateQuality={handleUpdateCaptionSettings}
         onUpdateItemQuality={captionPreloader.updateQueueItemQuality}
         onStart={captionPreloader.startQueue}
         onPause={captionPreloader.pauseQueue}
