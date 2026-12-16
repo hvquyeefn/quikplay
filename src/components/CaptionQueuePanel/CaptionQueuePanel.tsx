@@ -90,9 +90,11 @@ export function CaptionQueuePanel({
               <h3 className="truncate text-xs font-semibold text-neutral-100">
                 Sub Queue ({queue.length})
               </h3>
-              <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-medium text-neutral-300">
-                {activePreset}
-              </span>
+              {isRunning && activeItem?.modelPreset && (
+                <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-medium text-neutral-300">
+                  {activeItem.modelPreset}
+                </span>
+              )}
             </div>
             <button
               type="button"
