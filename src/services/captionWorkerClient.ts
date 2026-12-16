@@ -126,6 +126,7 @@ class CaptionWorkerClient {
       modelsReady: boolean;
       backend: 'webgpu' | 'wasm' | null;
       translatorBackend: 'webgpu' | 'wasm' | null;
+      translatorEngine: TranslatorEngine | null;
     }) => void
   >();
   private cacheListeners = new Set<(videoId: string) => void>();
@@ -159,7 +160,12 @@ class CaptionWorkerClient {
       }
     }
     for (const listener of this.stateListeners) {
-      listener({ modelsReady, backend: this.backend, translatorBackend: this.translatorBackend });
+      listener({
+        modelsReady,
+        backend: this.backend,
+        translatorBackend: this.translatorBackend,
+        translatorEngine: this.loadedTranslatorEngine,
+      });
     }
   }
 
@@ -664,6 +670,7 @@ class CaptionWorkerClient {
       modelsReady: boolean;
       backend: 'webgpu' | 'wasm' | null;
       translatorBackend: 'webgpu' | 'wasm' | null;
+      translatorEngine: TranslatorEngine | null;
     }) => void,
   ): () => void {
     this.stateListeners.add(listener);

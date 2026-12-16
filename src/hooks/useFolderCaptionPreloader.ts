@@ -145,6 +145,9 @@ export function useFolderCaptionPreloader({
   const [translatorBackend, setTranslatorBackend] = useState<'webgpu' | 'wasm' | null>(() =>
     captionWorkerClient.getTranslatorBackend(),
   );
+  const [loadedTranslatorEngine, setLoadedTranslatorEngine] = useState<TranslatorEngine | null>(
+    null,
+  );
 
   const queueRef = useRef<CaptionQueueItem[]>(queue);
   queueRef.current = queue;
@@ -328,6 +331,7 @@ export function useFolderCaptionPreloader({
     const unsubState = captionWorkerClient.subscribeState((state) => {
       if (state.backend) setAsrBackend(state.backend);
       if (state.translatorBackend) setTranslatorBackend(state.translatorBackend);
+      if (state.translatorEngine) setLoadedTranslatorEngine(state.translatorEngine);
     });
     return () => {
       unsubCache();
@@ -1068,7 +1072,11 @@ export function useFolderCaptionPreloader({
     };
   }, [isQueueRunning, queue, queueError]);
 
-  const isWasmFallback = asrBackend === 'wasm' || translatorBackend === 'wasm';
+  const isWasmFallback =
+    asrBackend === 'wasm' ||
+    (translatorBackend === 'wasm' &&
+      loadedTranslatorEngine !== null &&
+      loadedTranslatorEngine !== 'opus-mt');
 
   return {
     summaries,
