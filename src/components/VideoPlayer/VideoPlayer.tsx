@@ -5,11 +5,9 @@ import {
   type useVideoPlayer,
 } from '../../hooks/useVideoPlayer';
 import { useLiveCaptions } from '../../hooks/useLiveCaptions';
-import type { CaptionGenerationConfig, CaptionSettings, CaptionTrack } from '../../types/captions';
+import type { CaptionSettings } from '../../types/captions';
 import type { LibraryVideo, PlayerSizeSetting, VideoProgress } from '../../types/video';
-import { getCaptionTrackLabel } from '../../utils/captionTracks';
 import { formatTime } from '../../utils/format';
-import { ConfirmSubtitleActionModal } from '../ConfirmSubtitleActionModal/ConfirmSubtitleActionModal';
 import { LiveCaptionOverlay } from './LiveCaptionOverlay';
 import { VideoControls } from './VideoControls';
 
@@ -29,7 +27,6 @@ interface VideoPlayerProps {
   loadedProgressVideoId: string | null;
   sizeSetting: PlayerSizeSetting;
   captionSettings: CaptionSettings;
-  isVideoInQueue?: boolean;
   shortcutHints?: {
     togglePlay?: string | null;
     togglePip?: string | null;
@@ -40,12 +37,6 @@ interface VideoPlayerProps {
   onDurationKnown: (videoId: string, duration: number) => void;
   onToggleCaptions: () => void;
   onUpdateCaptionSettings: (patch: Partial<CaptionSettings>) => void;
-  onQueueVideoSubtitles?: (video: LibraryVideo, quality?: CaptionGenerationConfig) => void;
-  onResetAndQueueVideoSubtitles?: (
-    video: LibraryVideo,
-    options?: { quality?: CaptionGenerationConfig; trackId?: string },
-  ) => void;
-  onRemoveFromSubQueue?: (videoId: string) => void;
 }
 
 export function VideoPlayer({
@@ -55,15 +46,11 @@ export function VideoPlayer({
   loadedProgressVideoId,
   sizeSetting,
   captionSettings,
-  isVideoInQueue = false,
   shortcutHints,
   onSizeChange,
   onDurationKnown,
   onToggleCaptions,
   onUpdateCaptionSettings,
-  onQueueVideoSubtitles,
-  onResetAndQueueVideoSubtitles,
-  onRemoveFromSubQueue,
 }: VideoPlayerProps) {
   const {
     videoRef,
@@ -109,14 +96,6 @@ export function VideoPlayer({
   const [showFsControls, setShowFsControls] = useState(true);
   const [isResizing, setIsResizing] = useState(false);
   const [metadataVideoId, setMetadataVideoId] = useState<string | null>(null);
-  const [pendingSubAction, setPendingSubAction] = useState<{
-    type: 'delete' | 'reset';
-    track: CaptionTrack;
-  } | null>(null);
-
-  useEffect(() => {
-    setPendingSubAction(null);
-  }, [video?.id]);
 
   const captions = useLiveCaptions({
     video,
@@ -719,17 +698,10 @@ export function VideoPlayer({
                   shortcutHints={shortcutHints}
                   captionSettings={captionSettings}
                   captionStatus={captions.status}
-                  captionBackend={captions.backend}
-                  captionTranslatorBackend={captions.translatorBackend}
                   captionCuesCount={captions.cues.length}
                   captionProcessedSeconds={captions.processedSeconds}
-                  captionIsComplete={captions.isCompleted}
-                  cachedModelPreset={captions.cachedModelPreset}
                   captionTracks={captions.tracks}
                   activeCaptionTrackId={captions.activeTrackId}
-                  isRetranslating={captions.isRetranslating}
-                  retranslateProgress={captions.retranslateProgress}
-                  isVideoInQueue={isVideoInQueue}
                   onPopupOpenChange={setIsControlsPopupOpen}
                   onTogglePlay={togglePlay}
                   onSeek={handleSeek}
@@ -741,70 +713,13 @@ export function VideoPlayer({
                   }
                   onToggleCaptions={onToggleCaptions}
                   onUpdateCaptionSettings={onUpdateCaptionSettings}
-                  onQueueVideoSubtitles={(quality) => {
-                    onQueueVideoSubtitles?.(video, quality);
-                  }}
                   onSelectCaptionTrack={(trackId) => {
                     void captions.selectTrack(trackId);
-                  }}
-                  onResetCaptionTrack={(track) => {
-                    setPendingSubAction({ type: 'reset', track });
-                  }}
-                  onDeleteCaptionTrack={(trackId) => {
-                    const targetTrack = captions.tracks.find((t) => t.trackId === trackId);
-                    if (!targetTrack) return;
-                    setPendingSubAction({ type: 'delete', track: targetTrack });
-                  }}
-                  onRetranslateCaptions={() => {
-                    void captions.retranslateVideoCaptions();
                   }}
                   onExportCaptionsSrt={captions.exportSrt}
                 />
               </div>
             )}
-
-            <ConfirmSubtitleActionModal
-              action={
-                pendingSubAction
-                  ? {
-                      type: pendingSubAction.type,
-                      videoName: video.name,
-                      trackLabel: getCaptionTrackLabel(pendingSubAction.track),
-                      cuesCount: pendingSubAction.track.cues.length,
-                    }
-                  : null
-              }
-              containedInFullscreen={isFullscreen}
-              onCancel={() => setPendingSubAction(null)}
-              onConfirm={() => {
-                if (!pendingSubAction) return;
-                const { type, track } = pendingSubAction;
-                setPendingSubAction(null);
-                if (type === 'reset') {
-                  if (onResetAndQueueVideoSubtitles) {
-                    onResetAndQueueVideoSubtitles(video, {
-                      trackId: track.trackId,
-                      quality: {
-                        modelPreset: track.modelPreset,
-                        numBeams: track.numBeams ?? 4,
-                        translatorEngine: track.translatorEngine ?? 'qwen-1.5b',
-                      },
-                    });
-                  } else {
-                    void captions.deleteTrack(track.trackId);
-                  }
-                } else {
-                  const remainingAfterDelete = captions.tracks.length <= 1;
-                  if (remainingAfterDelete) {
-                    onRemoveFromSubQueue?.(video.id);
-                    if (captionSettings.enabled) {
-                      onUpdateCaptionSettings({ enabled: false });
-                    }
-                  }
-                  void captions.deleteTrack(track.trackId);
-                }
-              }}
-            />
           </div>
         </div>
 

@@ -699,24 +699,11 @@ export default function App() {
                   loadedProgressVideoId={progress.loadedProgressVideoId}
                   sizeSetting={sizeSetting}
                   captionSettings={captionSettings}
-                  isVideoInQueue={Boolean(
-                    activeVideo && captionPreloader.queuePositionMap[activeVideo.id],
-                  )}
                   shortcutHints={shortcutHints}
                   onSizeChange={setSizeSetting}
                   onDurationKnown={handleDurationKnown}
                   onToggleCaptions={handleToggleCaptions}
                   onUpdateCaptionSettings={handleUpdateCaptionSettings}
-                  onQueueVideoSubtitles={(v, quality) => {
-                    captionPreloader.enqueueVideo(v, { moveToFront: true, quality });
-                    if (!captionSettings.enabled) {
-                      setCaptionSettings((prev) => ({ ...prev, enabled: true }));
-                    }
-                  }}
-                  onResetAndQueueVideoSubtitles={(v, options) => {
-                    void handleResetCaptionsForVideo(v, options);
-                  }}
-                  onRemoveFromSubQueue={captionPreloader.removeFromQueue}
                 />
               </section>
 

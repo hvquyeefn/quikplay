@@ -1,27 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  BEAM_SIZE_OPTIONS,
-  CAPTION_QUALITY_PROFILES,
-  TRANSLATOR_ENGINE_OPTIONS,
-  WHISPER_MODEL_OPTIONS,
-  matchCaptionQualityProfile,
-  type CaptionDisplayMode,
-  type CaptionEngineStatus,
-  type CaptionFontSize,
-  type CaptionGenerationConfig,
-  type CaptionModelProgress,
-  type CaptionSettings,
-  type CaptionTrack,
-  type WhisperModelPreset,
+import type {
+  CaptionDisplayMode,
+  CaptionEngineStatus,
+  CaptionFontSize,
+  CaptionSettings,
+  CaptionTrack,
 } from '../../types/captions';
 import type { PlayerSizePreset } from '../../types/video';
 import { computeTotalCoveredSeconds } from '../../utils/captions';
-import {
-  getCaptionTrackId,
-  getCaptionTrackLabel,
-  getCaptionTrackShortLabel,
-  isTrackComplete,
-} from '../../utils/captionTracks';
+import { getCaptionTrackLabel, isTrackComplete } from '../../utils/captionTracks';
 import { formatTime } from '../../utils/format';
 import { SpeedControlPanel } from '../SpeedPopup/SpeedPopup';
 
@@ -46,17 +33,10 @@ interface VideoControlsProps {
   shortcutHints?: ShortcutHints;
   captionSettings: CaptionSettings;
   captionStatus: CaptionEngineStatus;
-  captionBackend: 'webgpu' | 'wasm' | null;
-  captionTranslatorBackend?: 'webgpu' | 'wasm' | null;
   captionCuesCount: number;
   captionProcessedSeconds: number;
-  captionIsComplete?: boolean;
-  cachedModelPreset: WhisperModelPreset | null;
   captionTracks?: CaptionTrack[];
   activeCaptionTrackId?: string | null;
-  isRetranslating: boolean;
-  retranslateProgress: CaptionModelProgress | null;
-  isVideoInQueue: boolean;
   onPopupOpenChange?: (open: boolean) => void;
   onTogglePlay: () => void;
   onSeek: (time: number) => void;
@@ -66,11 +46,7 @@ interface VideoControlsProps {
   onSizeChange: (preset: PlayerSizePreset) => void;
   onToggleCaptions: () => void;
   onUpdateCaptionSettings: (patch: Partial<CaptionSettings>) => void;
-  onQueueVideoSubtitles: (quality?: CaptionGenerationConfig) => void;
   onSelectCaptionTrack?: (trackId: string) => void;
-  onResetCaptionTrack?: (track: CaptionTrack) => void;
-  onDeleteCaptionTrack?: (trackId: string) => void;
-  onRetranslateCaptions: () => void;
   onExportCaptionsSrt: () => void;
 }
 
@@ -100,17 +76,10 @@ export function VideoControls({
   shortcutHints,
   captionSettings,
   captionStatus,
-  captionBackend,
-  captionTranslatorBackend = null,
   captionCuesCount,
   captionProcessedSeconds,
-  captionIsComplete = false,
-  cachedModelPreset,
   captionTracks = [],
   activeCaptionTrackId = null,
-  isRetranslating,
-  retranslateProgress,
-  isVideoInQueue,
   onPopupOpenChange,
   onTogglePlay,
   onSeek,
@@ -120,17 +89,13 @@ export function VideoControls({
   onSizeChange,
   onToggleCaptions,
   onUpdateCaptionSettings,
-  onQueueVideoSubtitles,
   onSelectCaptionTrack,
-  onResetCaptionTrack,
-  onDeleteCaptionTrack,
-  onRetranslateCaptions,
   onExportCaptionsSrt,
 }: VideoControlsProps) {
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [optionsView, setOptionsView] = useState<'main' | 'speed' | 'size' | 'captions'>('main');
-  const [showAdvancedQuality, setShowAdvancedQuality] = useState(false);
   const optionsContainerRef = useRef<HTMLDivElement>(null);
+  const hasSavedSubtitles = captionTracks.length > 0;
 
   useEffect(() => {
     onPopupOpenChange?.(optionsOpen);
@@ -141,6 +106,12 @@ export function VideoControls({
       setOptionsView('main');
     }
   }, [isFullscreen, optionsView]);
+
+  useEffect(() => {
+    if (!hasSavedSubtitles && optionsView === 'captions') {
+      setOptionsView('main');
+    }
+  }, [hasSavedSubtitles, optionsView]);
 
   useEffect(() => {
     if (!optionsOpen) return;
@@ -481,31 +452,33 @@ export function VideoControls({
           {formatTime(duration)}
         </span>
 
-        <button
-          type="button"
-          onClick={onToggleCaptions}
-          aria-label={captionSettings.enabled ? 'Hide Subtitles' : 'Show Subtitles'}
-          aria-pressed={captionSettings.enabled}
-          title={
-            shortcutHints?.toggleCaptions
-              ? `Việt Sub (${shortcutHints.toggleCaptions})`
-              : 'Việt Sub'
-          }
-          className={`relative flex h-7 shrink-0 items-center justify-center rounded-md px-1.5 text-[11px] font-bold tracking-tight transition ${
-            captionSettings.enabled
-              ? 'bg-white/20 text-white ring-1 ring-white/25'
-              : 'text-neutral-300 hover:bg-base-800 hover:text-white'
-          }`}
-        >
-          <span>CC</span>
-          {captionSettings.enabled && (
-            <span
-              className={`ml-1 h-1.5 w-1.5 rounded-full ${
-                captionStatus === 'error' ? 'bg-red-400' : 'bg-emerald-400'
-              }`}
-            />
-          )}
-        </button>
+        {hasSavedSubtitles && (
+          <button
+            type="button"
+            onClick={onToggleCaptions}
+            aria-label={captionSettings.enabled ? 'Hide Subtitles' : 'Show Subtitles'}
+            aria-pressed={captionSettings.enabled}
+            title={
+              shortcutHints?.toggleCaptions
+                ? `Việt Sub (${shortcutHints.toggleCaptions})`
+                : 'Việt Sub'
+            }
+            className={`relative flex h-7 shrink-0 items-center justify-center rounded-md px-1.5 text-[11px] font-bold tracking-tight transition ${
+              captionSettings.enabled
+                ? 'bg-white/20 text-white ring-1 ring-white/25'
+                : 'text-neutral-300 hover:bg-base-800 hover:text-white'
+            }`}
+          >
+            <span>CC</span>
+            {captionSettings.enabled && (
+              <span
+                className={`ml-1 h-1.5 w-1.5 rounded-full ${
+                  captionStatus === 'error' ? 'bg-red-400' : 'bg-emerald-400'
+                }`}
+              />
+            )}
+          </button>
+        )}
 
         {isPipSupported && !isFullscreen && (
           <button
@@ -604,25 +577,27 @@ export function VideoControls({
                       <span aria-hidden="true">›</span>
                     </span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setOptionsView('captions')}
-                    className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs text-neutral-200 transition hover:bg-white/10"
-                  >
-                    <span>Subtitles (VI)</span>
-                    <span className="flex items-center gap-1 text-neutral-400">
-                      <span>
-                        {captionSettings.enabled
-                          ? captionSettings.displayMode === 'bilingual'
-                            ? 'EN+VI'
-                            : captionSettings.displayMode === 'en'
-                              ? 'EN'
-                              : 'VI'
-                          : 'Off'}
+                  {hasSavedSubtitles && (
+                    <button
+                      type="button"
+                      onClick={() => setOptionsView('captions')}
+                      className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs text-neutral-200 transition hover:bg-white/10"
+                    >
+                      <span>Subtitles (VI)</span>
+                      <span className="flex items-center gap-1 text-neutral-400">
+                        <span>
+                          {captionSettings.enabled
+                            ? captionSettings.displayMode === 'bilingual'
+                              ? 'EN+VI'
+                              : captionSettings.displayMode === 'en'
+                                ? 'EN'
+                                : 'VI'
+                            : 'Off'}
+                        </span>
+                        <span aria-hidden="true">›</span>
                       </span>
-                      <span aria-hidden="true">›</span>
-                    </span>
-                  </button>
+                    </button>
+                  )}
                   {!isFullscreen && (
                     <button
                       type="button"
@@ -657,7 +632,7 @@ export function VideoControls({
                 </div>
               )}
 
-              {optionsView === 'captions' && (
+              {optionsView === 'captions' && hasSavedSubtitles && (
                 <div className="flex max-h-[70vh] flex-col gap-3 overflow-y-auto pr-0.5">
                   <div className="flex items-center justify-between border-b border-base-800 pb-2">
                     <button
@@ -668,29 +643,13 @@ export function VideoControls({
                       <span aria-hidden="true">←</span>
                       <span>Subtitles (VI)</span>
                     </button>
-                    {(captionBackend || captionTranslatorBackend) && (
-                      <span
-                        title="Inference device reported by AI workers"
-                        className={`rounded px-1.5 py-0.5 text-[10px] font-medium uppercase ${
-                          captionBackend === 'wasm' || captionTranslatorBackend === 'wasm'
-                            ? 'bg-amber-500/20 text-amber-200'
-                            : 'bg-white/10 text-emerald-300'
-                        }`}
-                      >
-                        {captionBackend === 'wasm' || captionTranslatorBackend === 'wasm'
-                          ? 'CPU/WASM'
-                          : 'WebGPU'}
-                      </span>
-                    )}
                   </div>
 
                   <div className="flex items-center justify-between">
                     <div>
                       <p className="text-xs font-medium text-neutral-100">Show Subtitles</p>
                       <p className="text-[10px] text-neutral-400">
-                        {captionCuesCount > 0
-                          ? `${captionCuesCount} lines cached${cachedModelPreset ? ` (${cachedModelPreset})` : ''}`
-                          : 'Generate via Sub Queue'}
+                        {captionCuesCount} lines cached
                       </p>
                     </div>
                     <button
@@ -710,121 +669,47 @@ export function VideoControls({
                     </button>
                   </div>
 
-                  {(() => {
-                    const selectedConfig: CaptionGenerationConfig = {
-                      modelPreset: captionSettings.modelPreset,
-                      numBeams: captionSettings.numBeams ?? 4,
-                      translatorEngine: captionSettings.translatorEngine ?? 'qwen-1.5b',
-                    };
-                    const selectedTrackId = getCaptionTrackId(selectedConfig);
-                    const matchingTrack = captionTracks.find((t) => t.trackId === selectedTrackId);
-                    const matchingComplete = matchingTrack
-                      ? isTrackComplete(matchingTrack, duration > 0 ? duration : null)
-                      : captionIsComplete && captionCuesCount > 0 && cachedModelPreset === selectedConfig.modelPreset;
-                    const shortLabel = getCaptionTrackShortLabel(selectedConfig);
-
-                    const isDisabled = isVideoInQueue || matchingComplete;
-
-                    return (
-                      <button
-                        type="button"
-                        disabled={isDisabled}
-                        title={
-                          matchingComplete
-                            ? 'This subtitle option already exists — use ↺ in Saved Versions to regenerate'
-                            : undefined
-                        }
-                        onClick={() => {
-                          if (!isDisabled) onQueueVideoSubtitles(selectedConfig);
-                        }}
-                        className={`w-full rounded-xl border px-3 py-1.5 text-xs font-medium transition disabled:cursor-not-allowed ${
-                          matchingComplete && !isVideoInQueue
-                            ? 'border-base-700 bg-base-900/70 text-neutral-400 opacity-75'
-                            : 'border-emerald-500/35 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25 disabled:cursor-default disabled:opacity-60'
-                        }`}
-                      >
-                        {isVideoInQueue
-                          ? 'In Sub Queue...'
-                          : matchingComplete
-                            ? `"${shortLabel}" already exists ✓`
-                            : matchingTrack && !matchingComplete
-                              ? `+ Resume "${shortLabel}" in Sub Queue`
-                              : `+ Add "${shortLabel}" to Sub Queue`}
-                      </button>
-                    );
-                  })()}
-
-                  {captionTracks.length > 0 && (
-                    <div className="rounded-xl border border-base-800 bg-base-950/60 p-2">
-                      <div className="mb-1.5 flex items-center justify-between text-[11px]">
-                        <span className="font-medium text-neutral-200">
-                          Saved Versions ({captionTracks.length})
-                        </span>
-                        <span className="text-[10px] text-neutral-500">Click to switch</span>
-                      </div>
-                      <div className="flex max-h-28 flex-col gap-1 overflow-y-auto pr-0.5">
-                        {captionTracks.map((track) => {
-                          const isActiveTrack = track.trackId === activeCaptionTrackId;
-                          const trackComplete = isTrackComplete(
-                            track,
-                            duration > 0 ? duration : null,
-                          );
-                          const trackSecs = computeTotalCoveredSeconds(track.processedWindows);
-                          return (
-                            <div
-                              key={track.trackId}
-                              className={`flex items-center justify-between gap-1.5 rounded-lg px-2 py-1 transition ${
-                                isActiveTrack
-                                  ? 'border border-emerald-500/40 bg-emerald-500/15 text-emerald-100'
-                                  : 'bg-base-900 text-neutral-300 hover:bg-white/10'
-                              }`}
-                            >
-                              <button
-                                type="button"
-                                onClick={() => onSelectCaptionTrack?.(track.trackId)}
-                                className="flex min-w-0 flex-1 flex-col text-left"
-                              >
-                                <span className="flex items-center gap-1.5 truncate text-[11px] font-medium">
-                                  <span className="shrink-0 text-[9px]">
-                                    {isActiveTrack ? '●' : '○'}
-                                  </span>
-                                  <span className="truncate">{getCaptionTrackLabel(track)}</span>
-                                </span>
-                                <span className="pl-3.5 text-[9px] text-neutral-400">
-                                  {track.cues.length} lines · {formatTime(trackSecs)}
-                                  {trackComplete ? ' ✓' : ' (partial)'}
-                                </span>
-                              </button>
-                              <div className="flex shrink-0 items-center gap-0.5">
-                                {onResetCaptionTrack && (
-                                  <button
-                                    type="button"
-                                    onClick={() => onResetCaptionTrack(track)}
-                                    title={`Reset & regenerate ${getCaptionTrackLabel(track)}`}
-                                    aria-label={`Reset ${getCaptionTrackLabel(track)}`}
-                                    className="rounded px-1 py-0.5 text-[10px] text-neutral-400 transition hover:bg-amber-500/20 hover:text-amber-200"
-                                  >
-                                    ↺
-                                  </button>
-                                )}
-                                {onDeleteCaptionTrack && (
-                                  <button
-                                    type="button"
-                                    onClick={() => onDeleteCaptionTrack(track.trackId)}
-                                    title={`Delete ${getCaptionTrackLabel(track)}`}
-                                    aria-label={`Delete ${getCaptionTrackLabel(track)}`}
-                                    className="rounded px-1 py-0.5 text-[10px] text-neutral-500 transition hover:bg-red-500/20 hover:text-red-300"
-                                  >
-                                    ✕
-                                  </button>
-                                )}
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
+                  <div className="rounded-xl border border-base-800 bg-base-950/60 p-2">
+                    <div className="mb-1.5 flex items-center justify-between text-[11px]">
+                      <span className="font-medium text-neutral-200">
+                        Subtitles ({captionTracks.length})
+                      </span>
+                      <span className="text-[10px] text-neutral-500">Select version</span>
                     </div>
-                  )}
+                    <div className="flex max-h-32 flex-col gap-1 overflow-y-auto pr-0.5">
+                      {captionTracks.map((track) => {
+                        const isActiveTrack = track.trackId === activeCaptionTrackId;
+                        const trackComplete = isTrackComplete(
+                          track,
+                          duration > 0 ? duration : null,
+                        );
+                        const trackSecs = computeTotalCoveredSeconds(track.processedWindows);
+                        return (
+                          <button
+                            key={track.trackId}
+                            type="button"
+                            onClick={() => onSelectCaptionTrack?.(track.trackId)}
+                            className={`flex w-full flex-col rounded-lg px-2 py-1 text-left transition ${
+                              isActiveTrack
+                                ? 'border border-emerald-500/40 bg-emerald-500/15 text-emerald-100'
+                                : 'bg-base-900 text-neutral-300 hover:bg-white/10'
+                            }`}
+                          >
+                            <span className="flex items-center gap-1.5 truncate text-[11px] font-medium">
+                              <span className="shrink-0 text-[9px]">
+                                {isActiveTrack ? '●' : '○'}
+                              </span>
+                              <span className="truncate">{getCaptionTrackLabel(track)}</span>
+                            </span>
+                            <span className="pl-3.5 text-[9px] text-neutral-400">
+                              {track.cues.length} lines · {formatTime(trackSecs)}
+                              {trackComplete ? ' ✓' : ' (partial)'}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
 
                   <div>
                     <p className="mb-1 text-[11px] text-neutral-400">Display</p>
@@ -850,144 +735,6 @@ export function VideoControls({
                         </button>
                       ))}
                     </div>
-                  </div>
-
-                  <div className="rounded-xl border border-base-800 bg-base-950/60 p-2">
-                    <div className="mb-1.5 flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-[11px] font-medium text-neutral-200">Quality</span>
-                        {matchCaptionQualityProfile(captionSettings) === 'custom' && (
-                          <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-semibold uppercase text-amber-200">
-                            Custom
-                          </span>
-                        )}
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setShowAdvancedQuality((prev) => !prev)}
-                        className="text-[10px] font-medium text-neutral-400 transition hover:text-white"
-                      >
-                        {showAdvancedQuality ? 'Hide details ▲' : 'Custom ▾'}
-                      </button>
-                    </div>
-
-                    <div className="grid grid-cols-4 gap-1 rounded-lg bg-base-900 p-0.5">
-                      {CAPTION_QUALITY_PROFILES.map((profile) => {
-                        const isActive = matchCaptionQualityProfile(captionSettings) === profile.id;
-                        return (
-                          <button
-                            key={profile.id}
-                            type="button"
-                            title={profile.hint}
-                            onClick={() =>
-                              onUpdateCaptionSettings({
-                                modelPreset: profile.modelPreset,
-                                numBeams: profile.numBeams,
-                                translatorEngine: profile.translatorEngine,
-                              })
-                            }
-                            className={`rounded-md px-1.5 py-1 text-[10px] font-medium transition ${
-                              isActive
-                                ? 'bg-emerald-500/25 text-emerald-200 ring-1 ring-emerald-500/40'
-                                : 'text-neutral-300 hover:bg-white/5 hover:text-white'
-                            }`}
-                          >
-                            {profile.label}
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    <p className="mt-1.5 truncate text-[10px] text-neutral-400">
-                      {captionSettings.modelPreset} · Beam {captionSettings.numBeams ?? 4}x ·{' '}
-                      {TRANSLATOR_ENGINE_OPTIONS.find(
-                        (t) => t.value === (captionSettings.translatorEngine ?? 'qwen-1.5b'),
-                      )?.label ?? 'Qwen2.5 1.5B'}
-                    </p>
-
-                    {showAdvancedQuality && (
-                      <div className="mt-2 flex flex-col gap-2 border-t border-base-800 pt-2">
-                        <div>
-                          <p className="mb-1 text-[10px] text-neutral-400">Whisper Model (ASR)</p>
-                          <div className="grid grid-cols-2 gap-1">
-                            {WHISPER_MODEL_OPTIONS.map((opt) => (
-                              <button
-                                key={opt.value}
-                                type="button"
-                                onClick={() => onUpdateCaptionSettings({ modelPreset: opt.value })}
-                                className={`flex items-center justify-between rounded-md px-1.5 py-1 text-left text-[10px] transition ${
-                                  captionSettings.modelPreset === opt.value
-                                    ? 'bg-neutral-100 font-medium text-neutral-900'
-                                    : 'bg-base-900 text-neutral-300 hover:bg-white/10'
-                                }`}
-                              >
-                                <span className="truncate">{opt.label}</span>
-                                <span
-                                  className={`ml-1 shrink-0 text-[9px] ${
-                                    captionSettings.modelPreset === opt.value
-                                      ? 'text-neutral-600'
-                                      : 'text-neutral-500'
-                                  }`}
-                                >
-                                  {opt.badge}
-                                </span>
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-
-                        <div>
-                          <p className="mb-1 text-[10px] text-neutral-400">Beam Search</p>
-                          <div className="grid grid-cols-3 gap-1 rounded-lg bg-base-900 p-0.5">
-                            {BEAM_SIZE_OPTIONS.map((opt) => (
-                              <button
-                                key={opt.value}
-                                type="button"
-                                onClick={() => onUpdateCaptionSettings({ numBeams: opt.value })}
-                                className={`rounded-md px-1.5 py-1 text-[10px] font-medium transition ${
-                                  (captionSettings.numBeams ?? 4) === opt.value
-                                    ? 'bg-neutral-100 text-neutral-900'
-                                    : 'text-neutral-300 hover:text-white'
-                                }`}
-                              >
-                                {opt.label}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-
-                        <div>
-                          <p className="mb-1 text-[10px] text-neutral-400">VI Translator</p>
-                          <div className="grid grid-cols-2 gap-1">
-                            {TRANSLATOR_ENGINE_OPTIONS.map((opt) => (
-                              <button
-                                key={opt.value}
-                                type="button"
-                                onClick={() =>
-                                  onUpdateCaptionSettings({ translatorEngine: opt.value })
-                                }
-                                className={`flex items-center justify-between rounded-md px-1.5 py-1 text-left text-[10px] transition ${
-                                  (captionSettings.translatorEngine ?? 'qwen-1.5b') === opt.value
-                                    ? 'bg-neutral-100 font-medium text-neutral-900'
-                                    : 'bg-base-900 text-neutral-300 hover:bg-white/10'
-                                }`}
-                              >
-                                <span className="truncate">{opt.label}</span>
-                                <span
-                                  className={`ml-1 shrink-0 text-[9px] ${
-                                    (captionSettings.translatorEngine ?? 'qwen-1.5b') === opt.value
-                                      ? 'text-neutral-600'
-                                      : 'text-neutral-500'
-                                  }`}
-                                >
-                                  {opt.badge}
-                                </span>
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      </div>
-                    )}
                   </div>
 
                   <div>
@@ -1018,34 +765,17 @@ export function VideoControls({
 
                   <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-base-800 pt-2 text-[11px]">
                     <span className="tabular-nums text-neutral-400">
-                      {isRetranslating && retranslateProgress
-                        ? `Loading translator ${retranslateProgress.progress}%`
-                        : `${captionCuesCount} lines · ${formatTime(captionProcessedSeconds)}`}
+                      {captionCuesCount} lines · {formatTime(captionProcessedSeconds)}
                     </span>
-                    <div className="flex flex-wrap items-center gap-1">
-                      <button
-                        type="button"
-                        disabled={captionCuesCount === 0 || isRetranslating}
-                        onClick={onRetranslateCaptions}
-                        title="Re-translate existing English captions using the selected Translator"
-                        className="rounded-md border border-base-700 px-2 py-0.5 text-emerald-200 transition hover:bg-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-40"
-                      >
-                        {isRetranslating
-                          ? retranslateProgress && retranslateProgress.progress > 0
-                            ? `Loading ${retranslateProgress.progress}%`
-                            : 'Translating...'
-                          : 'Re-translate'}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={captionCuesCount === 0}
-                        onClick={onExportCaptionsSrt}
-                        title="Export subtitles as .SRT"
-                        className="rounded-md border border-base-700 px-2 py-0.5 text-neutral-200 transition hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-40"
-                      >
-                        .SRT
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      disabled={captionCuesCount === 0}
+                      onClick={onExportCaptionsSrt}
+                      title="Export subtitles as .SRT"
+                      className="rounded-md border border-base-700 px-2 py-0.5 text-neutral-200 transition hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      .SRT
+                    </button>
                   </div>
                 </div>
               )}
