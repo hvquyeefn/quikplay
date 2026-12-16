@@ -15,6 +15,8 @@ import {
   checkOllamaConnection,
   DEFAULT_OLLAMA_CONFIG,
   normalizeOllamaUrl,
+  startOllamaServer,
+  stopOllamaServer,
   type OllamaConfig,
   type OllamaConnectionStatus,
 } from '../../services/ollamaService';
@@ -73,6 +75,8 @@ export function CaptionQueuePanel({
   const [ollamaOpen, setOllamaOpen] = useState(false);
   const [ollamaStatus, setOllamaStatus] = useState<OllamaConnectionStatus | null>(null);
   const [checkingOllama, setCheckingOllama] = useState(false);
+  const [togglingOllama, setTogglingOllama] = useState<'starting' | 'stopping' | null>(null);
+  const [ollamaActionError, setOllamaActionError] = useState<string | null>(null);
 
   const hasOllamaQueueItem = queue.some((item) => item.translatorEngine === 'ollama');
 
@@ -83,6 +87,40 @@ export function CaptionQueuePanel({
       setOllamaStatus(nextStatus);
     } finally {
       setCheckingOllama(false);
+    }
+  }, [ollamaConfig]);
+
+  const handleStartOllama = useCallback(async () => {
+    setTogglingOllama('starting');
+    setOllamaActionError(null);
+    try {
+      const res = await startOllamaServer(ollamaConfig);
+      if (!res.ok) {
+        setOllamaActionError(res.error || 'Failed to start Ollama');
+      }
+      const nextStatus = await checkOllamaConnection(ollamaConfig);
+      setOllamaStatus(nextStatus);
+    } catch (err) {
+      setOllamaActionError(err instanceof Error ? err.message : 'Failed to start Ollama');
+    } finally {
+      setTogglingOllama(null);
+    }
+  }, [ollamaConfig]);
+
+  const handleStopOllama = useCallback(async () => {
+    setTogglingOllama('stopping');
+    setOllamaActionError(null);
+    try {
+      const res = await stopOllamaServer(ollamaConfig);
+      if (!res.ok) {
+        setOllamaActionError(res.error || 'Failed to stop Ollama');
+      }
+      const nextStatus = await checkOllamaConnection(ollamaConfig);
+      setOllamaStatus(nextStatus);
+    } catch (err) {
+      setOllamaActionError(err instanceof Error ? err.message : 'Failed to stop Ollama');
+    } finally {
+      setTogglingOllama(null);
     }
   }, [ollamaConfig]);
 
@@ -234,17 +272,42 @@ export function CaptionQueuePanel({
                   />
                   <span>
                     Ollama Local
-                    {ollamaStatus?.resolvedModel ? ` · ${ollamaStatus.resolvedModel}` : ''}
+                    {ollamaStatus?.ok
+                      ? ollamaStatus.resolvedModel
+                        ? ` · ${ollamaStatus.resolvedModel}`
+                        : ' · Running'
+                      : ' · Stopped'}
                   </span>
                 </span>
-                <button
-                  type="button"
-                  disabled={checkingOllama}
-                  onClick={() => void handleCheckOllama()}
-                  className="rounded bg-white/10 px-2 py-0.5 text-[10px] text-neutral-200 transition hover:bg-white/20 disabled:opacity-50"
-                >
-                  {checkingOllama ? 'Checking...' : 'Check'}
-                </button>
+                <div className="flex items-center gap-1">
+                  {ollamaStatus?.ok ? (
+                    <button
+                      type="button"
+                      disabled={togglingOllama !== null || checkingOllama}
+                      onClick={() => void handleStopOllama()}
+                      className="rounded bg-red-500/20 px-2 py-0.5 text-[10px] font-medium text-red-200 transition hover:bg-red-500/30 disabled:opacity-50"
+                    >
+                      {togglingOllama === 'stopping' ? 'Stopping...' : 'Stop'}
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={togglingOllama !== null || checkingOllama}
+                      onClick={() => void handleStartOllama()}
+                      className="rounded bg-emerald-500/20 px-2 py-0.5 text-[10px] font-medium text-emerald-200 transition hover:bg-emerald-500/30 disabled:opacity-50"
+                    >
+                      {togglingOllama === 'starting' ? 'Starting...' : 'Start'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={checkingOllama || togglingOllama !== null}
+                    onClick={() => void handleCheckOllama()}
+                    className="rounded bg-white/10 px-2 py-0.5 text-[10px] text-neutral-200 transition hover:bg-white/20 disabled:opacity-50"
+                  >
+                    {checkingOllama ? '...' : 'Refresh'}
+                  </button>
+                </div>
               </div>
 
               {onOllamaConfigChange && (
@@ -295,13 +358,15 @@ export function CaptionQueuePanel({
                 </div>
               )}
 
-              {ollamaStatus && !ollamaStatus.ok && (
-                <p className="text-[10px] leading-snug text-amber-300/90">
-                  Ollama chưa chạy. Mở Terminal chạy{' '}
-                  <code className="rounded bg-white/10 px-1 text-neutral-100">
-                    ollama serve && ollama pull gemma3:4b
-                  </code>{' '}
-                  rồi bấm Check.
+              {ollamaActionError && (
+                <p className="text-[10px] leading-snug text-red-300">{ollamaActionError}</p>
+              )}
+
+              {ollamaStatus && !ollamaStatus.ok && !ollamaActionError && (
+                <p className="text-[10px] leading-snug text-neutral-400">
+                  Ollama đang tắt. Bấm <span className="font-medium text-emerald-300">Start</span>{' '}
+                  để bật khi cần dịch, hoặc <span className="font-medium text-red-300">Stop</span>{' '}
+                  để giải phóng RAM.
                 </p>
               )}
               {ollamaStatus?.ok && !ollamaStatus.resolvedModel && (
