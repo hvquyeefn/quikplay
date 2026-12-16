@@ -172,3 +172,36 @@ export async function chatWithOllama(options: {
   }
   return typeof data.message?.content === 'string' ? data.message.content : '';
 }
+
+export interface OllamaControlResult {
+  ok: boolean;
+  running: boolean;
+  pid?: number;
+  error?: string;
+}
+
+async function controlOllamaServer(
+  action: 'start' | 'stop',
+  config: OllamaConfig = DEFAULT_OLLAMA_CONFIG,
+): Promise<OllamaControlResult> {
+  const normalizedUrl = normalizeOllamaUrl(config.url);
+  const res = await fetch(`/__quikplay_ollama_control/${action}`, {
+    method: 'POST',
+    headers: {
+      'X-Ollama-Url': normalizedUrl,
+    },
+  });
+  return (await res.json()) as OllamaControlResult;
+}
+
+export function startOllamaServer(
+  config: OllamaConfig = DEFAULT_OLLAMA_CONFIG,
+): Promise<OllamaControlResult> {
+  return controlOllamaServer('start', config);
+}
+
+export function stopOllamaServer(
+  config: OllamaConfig = DEFAULT_OLLAMA_CONFIG,
+): Promise<OllamaControlResult> {
+  return controlOllamaServer('stop', config);
+}

@@ -1,7 +1,10 @@
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs/promises';
+import { closeSync, openSync } from 'node:fs';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 
 interface SharedDbState {
@@ -290,7 +293,7 @@ function attachLocalOllamaProxy(
   const prefix = '/__quikplay_ollama';
   middlewares.use((req, res, next) => {
     const rawUrl = req.url ?? '';
-    if (!rawUrl.startsWith(prefix)) {
+    if (rawUrl !== prefix && !rawUrl.startsWith(`${prefix}/`)) {
       next();
       return;
     }
@@ -343,15 +346,231 @@ function attachLocalOllamaProxy(
   });
 }
 
+let managedOllamaProcess: ChildProcess | null = null;
+
+async function findOllamaBinary(): Promise<string> {
+  const candidates = ['/opt/homebrew/bin/ollama', '/usr/local/bin/ollama', '/usr/bin/ollama'];
+  for (const bin of candidates) {
+    try {
+      await fs.access(bin);
+      return bin;
+    } catch {
+      // try next path
+    }
+  }
+  return 'ollama';
+}
+
+function probeOllamaServer(baseUrl: URL): Promise<boolean> {
+  return new Promise((resolve) => {
+    const probeReq = http.get(
+      new URL('/api/tags', baseUrl),
+      { timeout: 1200 },
+      (probeRes) => {
+        probeRes.resume();
+        resolve((probeRes.statusCode ?? 500) < 500);
+      },
+    );
+    probeReq.on('timeout', () => {
+      probeReq.destroy();
+      resolve(false);
+    });
+    probeReq.on('error', () => resolve(false));
+  });
+}
+
+function findRunningOllamaPids(): Promise<number[]> {
+  return new Promise((resolve) => {
+    execFile('pgrep', ['-x', 'ollama'], (err, stdout) => {
+      if (err || !stdout) {
+        resolve([]);
+        return;
+      }
+      const pids = stdout
+        .split('\n')
+        .map((line) => Number(line.trim()))
+        .filter((pid) => Number.isInteger(pid) && pid > 0);
+      resolve(pids);
+    });
+  });
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function startLocalOllamaProcess(baseUrl: URL): Promise<{ ok: boolean; running: boolean; pid?: number; error?: string }> {
+  if (await probeOllamaServer(baseUrl)) {
+    return { ok: true, running: true, pid: managedOllamaProcess?.pid };
+  }
+
+  const bin = await findOllamaBinary();
+  const logPath = path.join(os.tmpdir(), 'quikplay-ollama.log');
+  let exitedError: string | null = null;
+  let logFd: number | null = null;
+  try {
+    logFd = openSync(logPath, 'a');
+  } catch {
+    logFd = null;
+  }
+
+  const child = spawn(bin, ['serve'], {
+    env: {
+      ...process.env,
+      OLLAMA_HOST: baseUrl.host,
+      OLLAMA_FLASH_ATTENTION: '1',
+      OLLAMA_KV_CACHE_TYPE: 'q8_0',
+    },
+    detached: true,
+    stdio: logFd !== null ? ['ignore', logFd, logFd] : 'ignore',
+  });
+  if (logFd !== null) {
+    try {
+      closeSync(logFd);
+    } catch {
+      // ignore
+    }
+  }
+  managedOllamaProcess = child;
+
+  child.on('error', (err) => {
+    exitedError = err.message;
+    if (managedOllamaProcess === child) managedOllamaProcess = null;
+  });
+  child.on('exit', (code) => {
+    if (code !== null && code !== 0) {
+      exitedError = `ollama serve exited with code ${code}`;
+    }
+    if (managedOllamaProcess === child) managedOllamaProcess = null;
+  });
+
+  const deadline = Date.now() + 8000;
+  while (Date.now() < deadline) {
+    if (exitedError) {
+      try {
+        const logText = await fs.readFile(logPath, 'utf8');
+        const tail = logText.trim().split('\n').slice(-3).join(' | ');
+        return { ok: false, running: false, error: tail || exitedError };
+      } catch {
+        return { ok: false, running: false, error: exitedError };
+      }
+    }
+    if (await probeOllamaServer(baseUrl)) {
+      child.unref();
+      return { ok: true, running: true, pid: child.pid };
+    }
+    await sleepMs(150);
+  }
+
+  child.unref();
+  return {
+    ok: false,
+    running: false,
+    error: 'Timed out waiting for Ollama server to start.',
+  };
+}
+
+async function stopLocalOllamaProcess(baseUrl: URL): Promise<{ ok: boolean; running: boolean; error?: string }> {
+  const pids = new Set<number>();
+  if (managedOllamaProcess?.pid) {
+    pids.add(managedOllamaProcess.pid);
+  }
+  for (const pid of await findRunningOllamaPids()) {
+    pids.add(pid);
+  }
+
+  for (const pid of Array.from(pids)) {
+    try {
+      process.kill(pid, 'SIGTERM');
+    } catch {
+      // ignore already exited PID
+    }
+  }
+  managedOllamaProcess = null;
+
+  const softDeadline = Date.now() + 2000;
+  while (Date.now() < softDeadline) {
+    if (!(await probeOllamaServer(baseUrl))) {
+      return { ok: true, running: false };
+    }
+    await sleepMs(120);
+  }
+
+  // Fallback SIGKILL for any stubborn leftover worker
+  for (const pid of await findRunningOllamaPids()) {
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      // ignore
+    }
+  }
+
+  const hardDeadline = Date.now() + 1500;
+  while (Date.now() < hardDeadline) {
+    if (!(await probeOllamaServer(baseUrl))) {
+      return { ok: true, running: false };
+    }
+    await sleepMs(100);
+  }
+
+  return {
+    ok: false,
+    running: true,
+    error: 'Ollama is still responding after stop request.',
+  };
+}
+
+function attachLocalOllamaControl(
+  middlewares: { use: (handler: (req: IncomingMessage, res: ServerResponse, next: () => void) => void) => void },
+) {
+  const prefix = '/__quikplay_ollama_control/';
+  middlewares.use((req, res, next) => {
+    const rawUrl = req.url?.split('?')[0] ?? '';
+    if (!rawUrl.startsWith(prefix)) {
+      next();
+      return;
+    }
+
+    const action = rawUrl.slice(prefix.length);
+    const base = resolveLocalOllamaBase(req.headers['x-ollama-url']);
+
+    if (req.method === 'POST' && action === 'start') {
+      void startLocalOllamaProcess(base).then((result) => {
+        res.statusCode = result.ok ? 200 : 500;
+        res.setHeader('Content-Type', 'application/json');
+        res.setHeader('Cache-Control', 'no-store');
+        res.end(JSON.stringify(result));
+      });
+      return;
+    }
+
+    if (req.method === 'POST' && action === 'stop') {
+      void stopLocalOllamaProcess(base).then((result) => {
+        res.statusCode = result.ok ? 200 : 500;
+        res.setHeader('Content-Type', 'application/json');
+        res.setHeader('Cache-Control', 'no-store');
+        res.end(JSON.stringify(result));
+      });
+      return;
+    }
+
+    res.statusCode = 404;
+    res.setHeader('Content-Type', 'application/json');
+    res.end(JSON.stringify({ error: 'Unknown Ollama control action' }));
+  });
+}
+
 function quikplaySharedDbPlugin(): Plugin {
   return {
     name: 'quikplay-shared-db',
     configureServer(server) {
       attachSharedDbMiddleware(server.middlewares);
+      attachLocalOllamaControl(server.middlewares);
       attachLocalOllamaProxy(server.middlewares);
     },
     configurePreviewServer(server) {
       attachSharedDbMiddleware(server.middlewares);
+      attachLocalOllamaControl(server.middlewares);
       attachLocalOllamaProxy(server.middlewares);
     },
   };

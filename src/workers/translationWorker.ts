@@ -289,8 +289,9 @@ async function ensureOllamaReady(config?: OllamaConfig): Promise<string> {
     resolvedOllamaModel = null;
     activeEngine = null;
     throw new Error(
-      status.error ||
-        'Ollama local server not running. Start Ollama and pull a model (e.g. ollama pull gemma3:4b).',
+      !status.ok
+        ? 'Ollama đang tắt. Bấm nút Start trong mục Sub Queue → Ollama để khởi chạy.'
+        : status.error || 'No translation model found in Ollama.',
     );
   }
 
