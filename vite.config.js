@@ -325,7 +325,7 @@ function attachSharedDbMiddleware(middlewares) {
         res.end();
     });
 }
-function resolveLocalOllamaBase(rawHeader) {
+function resolveLoopbackBase(rawHeader, defaultOrigin) {
     var candidate = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
     if (candidate && candidate.trim()) {
         try {
@@ -339,29 +339,40 @@ function resolveLocalOllamaBase(rawHeader) {
             // fall through to default loopback endpoint
         }
     }
-    return new URL('http://127.0.0.1:11434');
+    return new URL(defaultOrigin);
 }
-function attachLocalOllamaProxy(middlewares) {
-    var prefix = '/__quikplay_ollama';
+function attachLoopbackProxy(middlewares, opts) {
     middlewares.use(function (req, res, next) {
         var _a;
         var rawUrl = (_a = req.url) !== null && _a !== void 0 ? _a : '';
-        if (rawUrl !== prefix && !rawUrl.startsWith("".concat(prefix, "/"))) {
+        if (rawUrl !== opts.prefix && !rawUrl.startsWith("".concat(opts.prefix, "/"))) {
             next();
             return;
         }
-        var suffix = rawUrl.slice(prefix.length) || '/';
-        var base = resolveLocalOllamaBase(req.headers['x-ollama-url']);
+        var suffix = rawUrl.slice(opts.prefix.length) || '/';
+        var base = resolveLoopbackBase(req.headers[opts.urlHeader], opts.defaultOrigin);
         var targetUrl = new URL(suffix, base);
         var chunks = [];
         req.on('data', function (chunk) { return chunks.push(chunk); });
         req.on('end', function () {
             var _a, _b;
             var body = Buffer.concat(chunks);
+            var forwardHeaders = {
+                'Content-Type': String((_a = req.headers['content-type']) !== null && _a !== void 0 ? _a : 'application/json'),
+            };
+            if (body.length > 0) {
+                forwardHeaders['Content-Length'] = String(body.length);
+            }
+            for (var _i = 0, _c = Object.entries(req.headers); _i < _c.length; _i++) {
+                var _d = _c[_i], k = _d[0], v = _d[1];
+                if (k.startsWith('x-') && k !== opts.urlHeader && typeof v === 'string') {
+                    forwardHeaders[k] = v;
+                }
+            }
             var proxyReq = http.request(targetUrl, {
-                method: (_a = req.method) !== null && _a !== void 0 ? _a : 'GET',
-                headers: __assign({ 'Content-Type': (_b = req.headers['content-type']) !== null && _b !== void 0 ? _b : 'application/json' }, (body.length > 0 ? { 'Content-Length': String(body.length) } : {})),
-                timeout: 120000,
+                method: (_b = req.method) !== null && _b !== void 0 ? _b : 'GET',
+                headers: forwardHeaders,
+                timeout: opts.timeoutMs,
             }, function (proxyRes) {
                 var _a;
                 res.statusCode = (_a = proxyRes.statusCode) !== null && _a !== void 0 ? _a : 502;
@@ -372,14 +383,14 @@ function attachLocalOllamaProxy(middlewares) {
                 proxyRes.pipe(res);
             });
             proxyReq.on('timeout', function () {
-                proxyReq.destroy(new Error('Ollama request timed out'));
+                proxyReq.destroy(new Error("".concat(opts.serviceName, " request timed out")));
             });
             proxyReq.on('error', function (err) {
                 if (!res.headersSent) {
                     res.statusCode = 502;
                     res.setHeader('Content-Type', 'application/json');
                     res.end(JSON.stringify({
-                        error: "Cannot reach local Ollama (".concat(targetUrl.origin, "): ").concat(err.message),
+                        error: "Cannot reach local ".concat(opts.serviceName, " (").concat(targetUrl.origin, "): ").concat(err.message),
                     }));
                 }
             });
@@ -390,13 +401,13 @@ function attachLocalOllamaProxy(middlewares) {
     });
 }
 var managedOllamaProcess = null;
-function findOllamaBinary() {
+var managedMlxProcess = null;
+function findFirstExistingPath(candidates, fallback) {
     return __awaiter(this, void 0, void 0, function () {
-        var candidates, _i, candidates_1, bin, _a;
+        var _i, candidates_1, bin, _a;
         return __generator(this, function (_b) {
             switch (_b.label) {
                 case 0:
-                    candidates = ['/opt/homebrew/bin/ollama', '/usr/local/bin/ollama', '/usr/bin/ollama'];
                     _i = 0, candidates_1 = candidates;
                     _b.label = 1;
                 case 1:
@@ -415,14 +426,14 @@ function findOllamaBinary() {
                 case 5:
                     _i++;
                     return [3 /*break*/, 1];
-                case 6: return [2 /*return*/, 'ollama'];
+                case 6: return [2 /*return*/, fallback];
             }
         });
     });
 }
-function probeOllamaServer(baseUrl) {
+function probeLoopbackHealth(baseUrl, healthPath) {
     return new Promise(function (resolve) {
-        var probeReq = http.get(new URL('/api/tags', baseUrl), { timeout: 1200 }, function (probeRes) {
+        var probeReq = http.get(new URL(healthPath, baseUrl), { timeout: 1200 }, function (probeRes) {
             var _a;
             probeRes.resume();
             resolve(((_a = probeRes.statusCode) !== null && _a !== void 0 ? _a : 500) < 500);
@@ -434,9 +445,9 @@ function probeOllamaServer(baseUrl) {
         probeReq.on('error', function () { return resolve(false); });
     });
 }
-function findRunningOllamaPids() {
+function findPidsByPgrep(pgrepArgs) {
     return new Promise(function (resolve) {
-        execFile('pgrep', ['-x', 'ollama'], function (err, stdout) {
+        execFile('pgrep', pgrepArgs, function (err, stdout) {
             if (err || !stdout) {
                 resolve([]);
                 return;
@@ -452,30 +463,28 @@ function findRunningOllamaPids() {
 function sleepMs(ms) {
     return new Promise(function (resolve) { return setTimeout(resolve, ms); });
 }
-function startLocalOllamaProcess(baseUrl) {
+function spawnDetachedLocalServer(opts) {
     return __awaiter(this, void 0, void 0, function () {
-        var bin, logPath, exitedError, logFd, child, deadline, logText, tail, _a;
-        return __generator(this, function (_b) {
-            switch (_b.label) {
-                case 0: return [4 /*yield*/, probeOllamaServer(baseUrl)];
+        var logPath, exitedError, logFd, child, deadline, logText, tail, _a;
+        var _b, _c;
+        return __generator(this, function (_d) {
+            switch (_d.label) {
+                case 0: return [4 /*yield*/, probeLoopbackHealth(opts.baseUrl, opts.healthPath)];
                 case 1:
-                    if (_b.sent()) {
-                        return [2 /*return*/, { ok: true, running: true, pid: managedOllamaProcess === null || managedOllamaProcess === void 0 ? void 0 : managedOllamaProcess.pid }];
+                    if (_d.sent()) {
+                        return [2 /*return*/, { ok: true, running: true, pid: (_b = opts.getManaged()) === null || _b === void 0 ? void 0 : _b.pid }];
                     }
-                    return [4 /*yield*/, findOllamaBinary()];
-                case 2:
-                    bin = _b.sent();
-                    logPath = path.join(os.tmpdir(), 'quikplay-ollama.log');
+                    logPath = path.join(os.tmpdir(), opts.logFilename);
                     exitedError = null;
                     logFd = null;
                     try {
                         logFd = openSync(logPath, 'a');
                     }
-                    catch (_c) {
+                    catch (_e) {
                         logFd = null;
                     }
-                    child = spawn(bin, ['serve'], {
-                        env: __assign(__assign({}, process.env), { OLLAMA_HOST: baseUrl.host, OLLAMA_FLASH_ATTENTION: '1', OLLAMA_KV_CACHE_TYPE: 'q8_0' }),
+                    child = spawn(opts.bin, opts.args, {
+                        env: __assign(__assign({}, process.env), opts.extraEnv),
                         detached: true,
                         stdio: logFd !== null ? ['ignore', logFd, logFd] : 'ignore',
                     });
@@ -483,72 +492,73 @@ function startLocalOllamaProcess(baseUrl) {
                         try {
                             closeSync(logFd);
                         }
-                        catch (_d) {
+                        catch (_f) {
                             // ignore
                         }
                     }
-                    managedOllamaProcess = child;
+                    opts.setManaged(child);
                     child.on('error', function (err) {
                         exitedError = err.message;
-                        if (managedOllamaProcess === child)
-                            managedOllamaProcess = null;
+                        if (opts.getManaged() === child)
+                            opts.setManaged(null);
                     });
                     child.on('exit', function (code) {
                         if (code !== null && code !== 0) {
-                            exitedError = "ollama serve exited with code ".concat(code);
+                            exitedError = "Process exited with code ".concat(code);
                         }
-                        if (managedOllamaProcess === child)
-                            managedOllamaProcess = null;
+                        if (opts.getManaged() === child)
+                            opts.setManaged(null);
                     });
-                    deadline = Date.now() + 8000;
-                    _b.label = 3;
+                    deadline = Date.now() + ((_c = opts.startupTimeoutMs) !== null && _c !== void 0 ? _c : 10000);
+                    _d.label = 2;
+                case 2:
+                    if (!(Date.now() < deadline)) return [3 /*break*/, 9];
+                    if (!exitedError) return [3 /*break*/, 6];
+                    _d.label = 3;
                 case 3:
-                    if (!(Date.now() < deadline)) return [3 /*break*/, 10];
-                    if (!exitedError) return [3 /*break*/, 7];
-                    _b.label = 4;
-                case 4:
-                    _b.trys.push([4, 6, , 7]);
+                    _d.trys.push([3, 5, , 6]);
                     return [4 /*yield*/, fs.readFile(logPath, 'utf8')];
-                case 5:
-                    logText = _b.sent();
+                case 4:
+                    logText = _d.sent();
                     tail = logText.trim().split('\n').slice(-3).join(' | ');
                     return [2 /*return*/, { ok: false, running: false, error: tail || exitedError }];
-                case 6:
-                    _a = _b.sent();
+                case 5:
+                    _a = _d.sent();
                     return [2 /*return*/, { ok: false, running: false, error: exitedError }];
-                case 7: return [4 /*yield*/, probeOllamaServer(baseUrl)];
-                case 8:
-                    if (_b.sent()) {
+                case 6: return [4 /*yield*/, probeLoopbackHealth(opts.baseUrl, opts.healthPath)];
+                case 7:
+                    if (_d.sent()) {
                         child.unref();
                         return [2 /*return*/, { ok: true, running: true, pid: child.pid }];
                     }
                     return [4 /*yield*/, sleepMs(150)];
+                case 8:
+                    _d.sent();
+                    return [3 /*break*/, 2];
                 case 9:
-                    _b.sent();
-                    return [3 /*break*/, 3];
-                case 10:
                     child.unref();
                     return [2 /*return*/, {
                             ok: false,
                             running: false,
-                            error: 'Timed out waiting for Ollama server to start.',
+                            error: "Timed out waiting for local service on ".concat(opts.baseUrl.origin, "."),
                         }];
             }
         });
     });
 }
-function stopLocalOllamaProcess(baseUrl) {
+function stopLocalManagedServer(opts) {
     return __awaiter(this, void 0, void 0, function () {
-        var pids, _i, _a, pid, _b, _c, pid, softDeadline, _d, _e, pid, hardDeadline;
+        var pids, managed, _i, _a, pid, _b, _c, pid, softDeadline, _d, _e, pid, hardDeadline;
         return __generator(this, function (_f) {
             switch (_f.label) {
                 case 0:
                     pids = new Set();
-                    if (managedOllamaProcess === null || managedOllamaProcess === void 0 ? void 0 : managedOllamaProcess.pid) {
-                        pids.add(managedOllamaProcess.pid);
+                    managed = opts.getManaged();
+                    if (managed === null || managed === void 0 ? void 0 : managed.pid) {
+                        pids.add(managed.pid);
                     }
                     _i = 0;
-                    return [4 /*yield*/, findRunningOllamaPids()];
+                    return [4 /*yield*/, findPidsByPgrep(opts.pgrepArgs)];
                 case 1:
                     _a = _f.sent();
                     _f.label = 2;
@@ -570,12 +580,12 @@ function stopLocalOllamaProcess(baseUrl) {
                             // ignore already exited PID
                         }
                     }
-                    managedOllamaProcess = null;
+                    opts.setManaged(null);
                     softDeadline = Date.now() + 2000;
                     _f.label = 5;
                 case 5:
                     if (!(Date.now() < softDeadline)) return [3 /*break*/, 8];
-                    return [4 /*yield*/, probeOllamaServer(baseUrl)];
+                    return [4 /*yield*/, probeLoopbackHealth(opts.baseUrl, opts.healthPath)];
                 case 6:
                     if (!(_f.sent())) {
                         return [2 /*return*/, { ok: true, running: false }];
@@ -586,7 +596,7 @@ function stopLocalOllamaProcess(baseUrl) {
                     return [3 /*break*/, 5];
                 case 8:
                     _d = 0;
-                    return [4 /*yield*/, findRunningOllamaPids()];
+                    return [4 /*yield*/, findPidsByPgrep(opts.pgrepArgs)];
                 case 9:
                     _e = _f.sent();
                     _f.label = 10;
@@ -608,7 +618,7 @@ function stopLocalOllamaProcess(baseUrl) {
                     _f.label = 13;
                 case 13:
                     if (!(Date.now() < hardDeadline)) return [3 /*break*/, 16];
-                    return [4 /*yield*/, probeOllamaServer(baseUrl)];
+                    return [4 /*yield*/, probeLoopbackHealth(opts.baseUrl, opts.healthPath)];
                 case 14:
                     if (!(_f.sent())) {
                         return [2 /*return*/, { ok: true, running: false }];
@@ -620,25 +630,24 @@ function stopLocalOllamaProcess(baseUrl) {
                 case 16: return [2 /*return*/, {
                         ok: false,
                         running: true,
-                        error: 'Ollama is still responding after stop request.',
+                        error: 'Local service is still responding after stop request.',
                     }];
             }
         });
     });
 }
-function attachLocalOllamaControl(middlewares) {
-    var prefix = '/__quikplay_ollama_control/';
+function attachProcessControl(middlewares, opts) {
     middlewares.use(function (req, res, next) {
         var _a, _b;
         var rawUrl = (_b = (_a = req.url) === null || _a === void 0 ? void 0 : _a.split('?')[0]) !== null && _b !== void 0 ? _b : '';
-        if (!rawUrl.startsWith(prefix)) {
+        if (!rawUrl.startsWith(opts.prefix)) {
             next();
             return;
         }
-        var action = rawUrl.slice(prefix.length);
-        var base = resolveLocalOllamaBase(req.headers['x-ollama-url']);
+        var action = rawUrl.slice(opts.prefix.length);
+        var base = resolveLoopbackBase(req.headers[opts.urlHeader], opts.defaultOrigin);
         if (req.method === 'POST' && action === 'start') {
-            void startLocalOllamaProcess(base).then(function (result) {
+            void opts.onStart(base).then(function (result) {
                 res.statusCode = result.ok ? 200 : 500;
                 res.setHeader('Content-Type', 'application/json');
                 res.setHeader('Cache-Control', 'no-store');
@@ -647,7 +656,13 @@ function attachLocalOllamaControl(middlewares) {
             return;
         }
         if (req.method === 'POST' && action === 'stop') {
-            void stopLocalOllamaProcess(base).then(function (result) {
+            void stopLocalManagedServer({
+                baseUrl: base,
+                healthPath: opts.healthPath,
+                pgrepArgs: opts.pgrepArgs,
+                getManaged: opts.getManaged,
+                setManaged: opts.setManaged,
+            }).then(function (result) {
                 res.statusCode = result.ok ? 200 : 500;
                 res.setHeader('Content-Type', 'application/json');
                 res.setHeader('Cache-Control', 'no-store');
@@ -657,21 +672,114 @@ function attachLocalOllamaControl(middlewares) {
         }
         res.statusCode = 404;
         res.setHeader('Content-Type', 'application/json');
-        res.end(JSON.stringify({ error: 'Unknown Ollama control action' }));
+        res.end(JSON.stringify({ error: 'Unknown control action' }));
     });
 }
 function quikplaySharedDbPlugin() {
+    var _this = this;
+    var registerLocalAiMiddlewares = function (middlewares) {
+        attachSharedDbMiddleware(middlewares);
+        attachProcessControl(middlewares, {
+            prefix: '/__quikplay_ollama_control/',
+            urlHeader: 'x-ollama-url',
+            defaultOrigin: 'http://127.0.0.1:11434',
+            healthPath: '/api/tags',
+            pgrepArgs: ['-x', 'ollama'],
+            getManaged: function () { return managedOllamaProcess; },
+            setManaged: function (child) {
+                managedOllamaProcess = child;
+            },
+            onStart: function (base) { return __awaiter(_this, void 0, void 0, function () {
+                var bin;
+                return __generator(this, function (_a) {
+                    switch (_a.label) {
+                        case 0: return [4 /*yield*/, findFirstExistingPath(['/opt/homebrew/bin/ollama', '/usr/local/bin/ollama', '/usr/bin/ollama'], 'ollama')];
+                        case 1:
+                            bin = _a.sent();
+                            return [2 /*return*/, spawnDetachedLocalServer({
+                                    baseUrl: base,
+                                    healthPath: '/api/tags',
+                                    logFilename: 'quikplay-ollama.log',
+                                    bin: bin,
+                                    args: ['serve'],
+                                    extraEnv: {
+                                        OLLAMA_HOST: base.host,
+                                        OLLAMA_FLASH_ATTENTION: '1',
+                                        OLLAMA_KV_CACHE_TYPE: 'q8_0',
+                                    },
+                                    getManaged: function () { return managedOllamaProcess; },
+                                    setManaged: function (c) {
+                                        managedOllamaProcess = c;
+                                    },
+                                })];
+                    }
+                });
+            }); },
+        });
+        attachLoopbackProxy(middlewares, {
+            prefix: '/__quikplay_ollama',
+            urlHeader: 'x-ollama-url',
+            defaultOrigin: 'http://127.0.0.1:11434',
+            timeoutMs: 120000,
+            serviceName: 'Ollama',
+        });
+        attachProcessControl(middlewares, {
+            prefix: '/__quikplay_mlx_control/',
+            urlHeader: 'x-mlx-url',
+            defaultOrigin: 'http://127.0.0.1:11435',
+            healthPath: '/health',
+            pgrepArgs: ['-f', 'mlx_asr_server.py'],
+            getManaged: function () { return managedMlxProcess; },
+            setManaged: function (child) {
+                managedMlxProcess = child;
+            },
+            onStart: function (base) { return __awaiter(_this, void 0, void 0, function () {
+                var venvPython, bin, serverScript;
+                return __generator(this, function (_a) {
+                    switch (_a.label) {
+                        case 0:
+                            venvPython = path.join(os.homedir(), '.quikplay', 'mlx-venv', 'bin', 'python');
+                            return [4 /*yield*/, findFirstExistingPath([venvPython, '/opt/homebrew/bin/python3', 'python3'], 'python3')];
+                        case 1:
+                            bin = _a.sent();
+                            serverScript = path.resolve(process.cwd(), 'scripts', 'mlx_asr_server.py');
+                            return [2 /*return*/, spawnDetachedLocalServer({
+                                    baseUrl: base,
+                                    healthPath: '/health',
+                                    logFilename: 'quikplay-mlx-asr.log',
+                                    bin: bin,
+                                    args: [
+                                        serverScript,
+                                        '--host',
+                                        base.hostname || '127.0.0.1',
+                                        '--port',
+                                        base.port || '11435',
+                                    ],
+                                    getManaged: function () { return managedMlxProcess; },
+                                    setManaged: function (c) {
+                                        managedMlxProcess = c;
+                                    },
+                                    startupTimeoutMs: 15000,
+                                })];
+                    }
+                });
+            }); },
+        });
+        attachLoopbackProxy(middlewares, {
+            prefix: '/__quikplay_mlx',
+            urlHeader: 'x-mlx-url',
+            defaultOrigin: 'http://127.0.0.1:11435',
+            timeoutMs: 300000,
+            serviceName: 'MLX ASR',
+        });
+    };
     return {
         name: 'quikplay-shared-db',
         configureServer: function (server) {
-            attachSharedDbMiddleware(server.middlewares);
-            attachLocalOllamaControl(server.middlewares);
-            attachLocalOllamaProxy(server.middlewares);
+            registerLocalAiMiddlewares(server.middlewares);
         },
         configurePreviewServer: function (server) {
-            attachSharedDbMiddleware(server.middlewares);
-            attachLocalOllamaControl(server.middlewares);
-            attachLocalOllamaProxy(server.middlewares);
+            registerLocalAiMiddlewares(server.middlewares);
         },
     };
 }

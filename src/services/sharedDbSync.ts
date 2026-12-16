@@ -21,6 +21,7 @@ export const SYNCED_PREF_KEYS = [
   'lvp:caption-settings',
   'lvp:caption-queue',
   'lvp:ollama-config',
+  'lvp:mlx-asr-config',
 ] as const;
 
 interface SharedDbPayload {
