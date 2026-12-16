@@ -850,6 +850,9 @@ export default function App() {
           mlxConfig={mlxConfig}
           onMlxConfigChange={setMlxConfig}
           modelProgress={captionPreloader.modelProgress}
+          activeEtaSeconds={captionPreloader.activeEtaSeconds}
+          waitingEtaMap={captionPreloader.waitingEtaMap}
+          totalEtaSeconds={captionPreloader.totalEtaSeconds}
           error={captionPreloader.preloadState.error}
           isWasmFallback={captionPreloader.isWasmFallback}
           onUpdateItemQuality={captionPreloader.updateQueueItemQuality}

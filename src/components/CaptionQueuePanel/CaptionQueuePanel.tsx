@@ -8,6 +8,7 @@ import type {
   VideoCaptionSummary,
   WhisperModelPreset,
 } from '../../types/captions';
+import { formatDurationEta } from '../../utils/format';
 import {
   checkMlxAsrStatus,
   DEFAULT_MLX_ASR_CONFIG,
@@ -40,6 +41,9 @@ interface CaptionQueuePanelProps {
   mlxConfig?: MlxAsrConfig;
   onMlxConfigChange?: (config: MlxAsrConfig) => void;
   modelProgress: CaptionModelProgress | null;
+  activeEtaSeconds?: number | null;
+  waitingEtaMap?: Record<string, number>;
+  totalEtaSeconds?: number | null;
   error: string | null;
   isWasmFallback?: boolean;
   onUpdateItemQuality?: (videoId: string, quality: CaptionGenerationConfig) => void;
@@ -67,6 +71,9 @@ export function CaptionQueuePanel({
   mlxConfig = DEFAULT_MLX_ASR_CONFIG,
   onMlxConfigChange,
   modelProgress,
+  activeEtaSeconds = null,
+  waitingEtaMap,
+  totalEtaSeconds = null,
   error,
   isWasmFallback = false,
   onUpdateItemQuality,
@@ -219,6 +226,14 @@ export function CaptionQueuePanel({
               <h3 className="truncate text-xs font-semibold text-neutral-100">
                 Sub Queue ({queue.length})
               </h3>
+              {totalEtaSeconds !== null && (waitingCount > 0 || isRunning) && (
+                <span
+                  title="Estimated time remaining for all queued videos"
+                  className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-emerald-200"
+                >
+                  {formatDurationEta(totalEtaSeconds)} left
+                </span>
+              )}
               {isRunning && (
                 <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-medium text-neutral-300">
                   Local AI
@@ -643,13 +658,19 @@ export function CaptionQueuePanel({
                           {isProcessing && (
                             <span className="tabular-nums text-emerald-300">
                               Generating {item.progressPct}%
+                              {activeEtaSeconds !== null
+                                ? ` · ${formatDurationEta(activeEtaSeconds)} left`
+                                : ' · Estimating...'}
                             </span>
                           )}
                           {isWaiting && (
-                            <span>
+                            <span className="tabular-nums">
                               {item.progressPct > 0
                                 ? `Waiting (${item.progressPct}% cached)`
                                 : 'Waiting'}
+                              {waitingEtaMap?.[item.videoId] !== undefined
+                                ? ` · ${formatDurationEta(waitingEtaMap[item.videoId])}`
+                                : ''}
                             </span>
                           )}
                           {isDone && <span className="text-emerald-300">Completed</span>}
@@ -773,13 +794,17 @@ export function CaptionQueuePanel({
               }`}
             />
           )}
-          <span className="max-w-[220px] truncate tabular-nums font-medium">
+          <span className="max-w-[240px] truncate tabular-nums font-medium">
             {modelProgress
               ? `Loading AI (${modelProgress.stage === 'asr' ? activePreset : 'EN→VI'}) ${modelProgress.progress}%`
               : activeItem
-                ? `${activeItem.name} (${activeItem.progressPct}%)`
+                ? `${activeItem.name} (${activeItem.progressPct}%${
+                    activeEtaSeconds !== null ? ` · ${formatDurationEta(activeEtaSeconds)}` : ''
+                  })`
                 : waitingCount > 0
-                  ? `Sub Queue · ${waitingCount} waiting`
+                  ? `Sub Queue · ${waitingCount} waiting${
+                      totalEtaSeconds !== null ? ` (${formatDurationEta(totalEtaSeconds)})` : ''
+                    }`
                   : queue.length > 0
                     ? `Sub Queue · ${doneCount} done`
                     : 'Sub Queue (0)'}

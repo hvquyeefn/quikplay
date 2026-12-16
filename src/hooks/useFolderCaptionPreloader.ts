@@ -20,6 +20,7 @@ import type {
 import type { LibraryVideo } from '../types/video';
 import {
   PRELOAD_MAX_CHUNK_SEC,
+  computeTotalCoveredSeconds,
   findNextUncoveredRange,
   isRangeCovered,
   mergeCues,
@@ -37,6 +38,26 @@ import {
 } from '../utils/captionTracks';
 
 const CAPTION_QUEUE_KEY = 'lvp:caption-queue';
+const CAPTION_THROUGHPUT_KEY = 'lvp:caption-throughput';
+
+function loadThroughputRate(): number | null {
+  try {
+    const raw = localStorage.getItem(CAPTION_THROUGHPUT_KEY);
+    if (!raw) return null;
+    const val = Number(raw);
+    return Number.isFinite(val) && val >= 0.02 && val <= 8 ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveThroughputRate(rate: number): void {
+  try {
+    localStorage.setItem(CAPTION_THROUGHPUT_KEY, rate.toFixed(4));
+  } catch {
+    // ignore
+  }
+}
 
 interface PersistedQueuePayload {
   items: CaptionQueueItem[];
@@ -145,6 +166,10 @@ export function useFolderCaptionPreloader({
   const [isQueueRunning, setIsQueueRunning] = useState(false);
   const [queueError, setQueueError] = useState<string | null>(null);
   const [modelProgress, setModelProgress] = useState<CaptionModelProgress | null>(null);
+  const [throughputRate, setThroughputRate] = useState<number | null>(() => loadThroughputRate());
+  const [activeEtaSeconds, setActiveEtaSeconds] = useState<number | null>(null);
+  const throughputRateRef = useRef<number | null>(throughputRate);
+  throughputRateRef.current = throughputRate;
 
   const queueRef = useRef<CaptionQueueItem[]>(queue);
   queueRef.current = queue;
@@ -331,10 +356,20 @@ export function useFolderCaptionPreloader({
     };
   }, [refreshSummaryForVideo]);
 
+  // Smooth 1s countdown between 30s chunks while active generation is running.
+  useEffect(() => {
+    if (!isQueueRunning || activeEtaSeconds === null || activeEtaSeconds <= 1) return;
+    const timer = window.setInterval(() => {
+      setActiveEtaSeconds((prev) => (prev !== null && prev > 1 ? prev - 1 : prev));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [isQueueRunning, activeEtaSeconds !== null && activeEtaSeconds > 1]);
+
   const pauseQueue = useCallback(() => {
     pendingAutoResumeRef.current = false;
     isQueueRunningRef.current = false;
     setIsQueueRunning(false);
+    setActiveEtaSeconds(null);
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
     captionWorkerClient.cancelLowPriority();
@@ -463,6 +498,39 @@ export function useFolderCaptionPreloader({
           let plannedWindows: CaptionWindow[] = [...windows];
           let cursor = 0;
           let silentChunksPendingFlush = 0;
+          const itemLoopStartAt = Date.now();
+          const initialCoveredSec = computeTotalCoveredSeconds(windows);
+          const initialRemainingMediaSec = Math.max(0, totalDuration - initialCoveredSec);
+
+          if (throughputRateRef.current !== null && initialRemainingMediaSec > 0) {
+            setActiveEtaSeconds(
+              Math.max(1, Math.round(initialRemainingMediaSec * throughputRateRef.current)),
+            );
+          } else {
+            setActiveEtaSeconds(null);
+          }
+
+          const updateEtaFromCovered = (coveredNow: number) => {
+            const deltaMedia = Math.max(0, coveredNow - initialCoveredSec);
+            if (deltaMedia < 5) return;
+            const elapsedSec = Math.max(0.5, (Date.now() - itemLoopStartAt) / 1000);
+            const sessionRate = elapsedSec / deltaMedia;
+            const prevRate = throughputRateRef.current;
+            const blended =
+              prevRate !== null && deltaMedia < 90
+                ? prevRate * 0.35 + sessionRate * 0.65
+                : sessionRate;
+            const clampedRate = Math.max(0.02, Math.min(8, blended));
+            throughputRateRef.current = clampedRate;
+            setThroughputRate(clampedRate);
+            if (deltaMedia >= 15) {
+              saveThroughputRate(clampedRate);
+            }
+            const remainingMedia = Math.max(0, totalDuration - coveredNow);
+            setActiveEtaSeconds(
+              remainingMedia > 0.5 ? Math.max(1, Math.round(remainingMedia * clampedRate)) : 0,
+            );
+          };
 
           const persistTrackProgress = async (
             nextCues: CaptionCue[],
@@ -471,6 +539,7 @@ export function useFolderCaptionPreloader({
           ) => {
             silentChunksPendingFlush = 0;
             flushPendingSilentOnAbort = null;
+            updateEtaFromCovered(computeTotalCoveredSeconds(nextWindows));
             const isNowDone = isRangeCovered(nextWindows, 0, Math.max(0, totalDuration - 0.5));
             const latestRecord = await captionStore.get(liveVideo.id).catch(() => undefined);
             const track: CaptionTrack = {
@@ -596,6 +665,7 @@ export function useFolderCaptionPreloader({
               if (isTailDone || silentChunksPendingFlush >= 4) {
                 await persistTrackProgress(cues, windows, segPct);
               } else {
+                updateEtaFromCovered(computeTotalCoveredSeconds(windows));
                 updateQueue((prev) =>
                   prev.map((item) =>
                     item.videoId === nextItem.videoId ? { ...item, progressPct: segPct } : item,
@@ -660,6 +730,7 @@ export function useFolderCaptionPreloader({
       abortControllerRef.current = null;
       loopActiveRef.current = false;
       setModelProgress(null);
+      setActiveEtaSeconds(null);
     }
   }, [updateQueue]);
 
@@ -1065,6 +1136,50 @@ export function useFolderCaptionPreloader({
     };
   }, [isQueueRunning, queue, queueError]);
 
+  const { waitingEtaMap, totalEtaSeconds } = useMemo(() => {
+    const waitingMap: Record<string, number> = {};
+    let total = 0;
+    let hasAny = false;
+
+    const durationById = new Map<string, number>();
+    for (const v of allVideos) {
+      if (v.duration && v.duration > 0) {
+        durationById.set(v.id, v.duration);
+      }
+    }
+
+    for (const item of queue) {
+      if (item.status === 'processing') {
+        if (activeEtaSeconds !== null) {
+          total += activeEtaSeconds;
+          hasAny = true;
+        } else if (throughputRate !== null) {
+          const dur = durationById.get(item.videoId) ?? summaries[item.videoId]?.duration ?? 0;
+          if (dur > 0) {
+            const rem = Math.max(0, dur * (1 - item.progressPct / 100));
+            total += Math.max(1, Math.round(rem * throughputRate));
+            hasAny = true;
+          }
+        }
+      } else if (item.status === 'waiting' && throughputRate !== null) {
+        const dur = durationById.get(item.videoId) ?? summaries[item.videoId]?.duration ?? 0;
+        if (dur > 0) {
+          const covered = summaries[item.videoId]?.processedSeconds ?? dur * (item.progressPct / 100);
+          const rem = Math.max(0, dur - covered);
+          const eta = Math.max(1, Math.round(rem * throughputRate));
+          waitingMap[item.videoId] = eta;
+          total += eta;
+          hasAny = true;
+        }
+      }
+    }
+
+    return {
+      waitingEtaMap: waitingMap,
+      totalEtaSeconds: hasAny ? total : null,
+    };
+  }, [activeEtaSeconds, allVideos, queue, summaries, throughputRate]);
+
   const isWasmFallback = false;
 
   return {
@@ -1074,6 +1189,9 @@ export function useFolderCaptionPreloader({
     isQueueRunning,
     preloadState,
     modelProgress,
+    activeEtaSeconds,
+    waitingEtaMap,
+    totalEtaSeconds,
     isWasmFallback,
     preloadSingleVideo: enqueueVideo,
     enqueueVideo,
