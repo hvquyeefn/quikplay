@@ -620,7 +620,9 @@ export function VideoCard({
                           <div className="flex shrink-0 items-center gap-0.5">
                             <button
                               type="button"
+                              disabled={isPreloadingCaptions}
                               onClick={() => {
+                                if (isPreloadingCaptions) return;
                                 setMenuOpen(false);
                                 onResetCaptions(video, {
                                   trackId: track.trackId,
@@ -633,9 +635,13 @@ export function VideoCard({
                                   },
                                 });
                               }}
-                              title={`Reset ${track.label}`}
+                              title={
+                                isPreloadingCaptions
+                                  ? 'Cannot reset while this video is processing in Sub Queue'
+                                  : `Reset ${track.label}`
+                              }
                               aria-label={`Reset ${track.label} subtitle`}
-                              className="rounded px-1 text-[10px] text-neutral-400 transition hover:bg-amber-500/20 hover:text-amber-200"
+                              className="rounded px-1 text-[10px] text-neutral-400 transition hover:bg-amber-500/20 hover:text-amber-200 disabled:cursor-not-allowed disabled:opacity-40"
                             >
                               ↺
                             </button>

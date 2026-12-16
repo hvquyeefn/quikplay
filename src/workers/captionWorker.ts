@@ -405,6 +405,7 @@ self.addEventListener('message', (event: MessageEvent<WorkerInboundMessage>) => 
 
         let spansToTranscribe = speechSpans;
         let effectiveEndSec = msg.chunkEndSec;
+        let usedOverlapFallback = false;
 
         // Smart VAD-guided split: avoid chopping a sentence that crosses the chunk boundary.
         if (msg.allowSmartSplit && speechSpans.length > 0 && chunkDurSec >= 18) {
@@ -418,6 +419,7 @@ self.addEventListener('message', (event: MessageEvent<WorkerInboundMessage>) => 
             } else {
               // Continuous monologue across the tail: fall back to a 6s overlap boundary.
               effectiveEndSec = Math.min(msg.chunkEndSec, msg.chunkStartSec + Math.max(14, chunkDurSec - 6));
+              usedOverlapFallback = true;
             }
           }
         }
@@ -506,6 +508,18 @@ self.addEventListener('message', (event: MessageEvent<WorkerInboundMessage>) => 
             spanAbsEnd,
           );
           for (const seg of spanSegments) {
+            // If continuous monologue forced an arbitrary 6s cutoff while a cue starts before it
+            // and finishes cleanly before chunk end, snap effectiveEndSec to that cue's end.
+            if (
+              usedOverlapFallback &&
+              seg.start < effectiveEndSec - 0.15 &&
+              seg.end > effectiveEndSec &&
+              seg.end <= msg.chunkEndSec - 0.35
+            ) {
+              effectiveEndSec = seg.end;
+              segments.push(seg);
+              continue;
+            }
             const mid = (seg.start + seg.end) / 2;
             if (mid <= effectiveEndSec + 0.05) {
               segments.push(seg);

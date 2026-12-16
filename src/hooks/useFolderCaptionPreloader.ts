@@ -754,7 +754,29 @@ export function useFolderCaptionPreloader({
             const resolvedTranslator = applyExplicitQuality
               ? targetQuality.translatorEngine
               : (existing.translatorEngine ?? targetQuality.translatorEngine);
-            const sameExistingPreset = resolvedPreset === existing.modelPreset;
+            const resolvedTrackId = getCaptionTrackId({
+              modelPreset: resolvedPreset,
+              numBeams: resolvedBeams,
+              translatorEngine: resolvedTranslator,
+            });
+            const prevTrackId = existing.modelPreset
+              ? getCaptionTrackId({
+                  modelPreset: existing.modelPreset,
+                  numBeams: existing.numBeams,
+                  translatorEngine: existing.translatorEngine,
+                })
+              : null;
+            const sameExistingTrack = resolvedTrackId === prevTrackId;
+            const resolvedMatchingTrack = summary?.tracks.find(
+              (t) => t.trackId === resolvedTrackId,
+            );
+            const resolvedInitialPct =
+              resolvedMatchingTrack && summaryDuration > 0
+                ? Math.min(
+                    99,
+                    Math.round((resolvedMatchingTrack.processedSeconds / summaryDuration) * 100),
+                  )
+                : 0;
 
             const updated: CaptionQueueItem =
               existing.status === 'done' || existing.status === 'error'
@@ -765,8 +787,8 @@ export function useFolderCaptionPreloader({
                     numBeams: resolvedBeams,
                     translatorEngine: resolvedTranslator,
                     progressPct:
-                      existing.status === 'done' || !sameExistingPreset
-                        ? initialPct
+                      existing.status === 'done' || !sameExistingTrack
+                        ? resolvedInitialPct
                         : existing.progressPct,
                     error: undefined,
                   }
@@ -775,7 +797,7 @@ export function useFolderCaptionPreloader({
                     modelPreset: resolvedPreset,
                     numBeams: resolvedBeams,
                     translatorEngine: resolvedTranslator,
-                    progressPct: sameExistingPreset ? existing.progressPct : initialPct,
+                    progressPct: sameExistingTrack ? existing.progressPct : resolvedInitialPct,
                   };
 
             if (moveToFront) {
