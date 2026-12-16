@@ -145,24 +145,26 @@ async function getAsrPipeline(
   asrPipelinePromise = (async () => {
     const webgpu = await detectWebGpu();
     if (webgpu.available) {
-      const encoderDtype = preset === 'large-v3-turbo' && webgpu.fp16 ? 'fp16' : 'fp32';
+      const encoderCandidates = webgpu.fp16 ? (['fp16', 'fp32'] as const) : (['fp32'] as const);
       const dtypeCandidates =
         preset === 'tiny.en' ? (['q4'] as const) : (['q8', 'q4'] as const);
 
-      for (const decoderDtype of dtypeCandidates) {
-        try {
-          const pipe = await pipeline('automatic-speech-recognition', modelId, {
-            device: 'webgpu',
-            dtype: {
-              encoder_model: encoderDtype,
-              decoder_model_merged: decoderDtype,
-            },
-            progress_callback: progressCallback,
-          });
-          activeAsrBackend = 'webgpu';
-          return pipe;
-        } catch {
-          // Try next precision or fall back to WASM.
+      for (const encoderDtype of encoderCandidates) {
+        for (const decoderDtype of dtypeCandidates) {
+          try {
+            const pipe = await pipeline('automatic-speech-recognition', modelId, {
+              device: 'webgpu',
+              dtype: {
+                encoder_model: encoderDtype,
+                decoder_model_merged: decoderDtype,
+              },
+              progress_callback: progressCallback,
+            });
+            activeAsrBackend = 'webgpu';
+            return pipe;
+          } catch {
+            // Try next precision or fall back to WASM.
+          }
         }
       }
     }

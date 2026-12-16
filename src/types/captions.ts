@@ -48,9 +48,9 @@ export const CAPTION_QUALITY_PROFILES: CaptionQualityProfile[] = [
   {
     id: 'high',
     label: 'High',
-    hint: 'distil-small.en · Beam 4x · Qwen 1.5B',
-    modelPreset: 'distil-small.en',
-    numBeams: 4,
+    hint: 'large-v3-turbo · Beam 2x · Qwen 1.5B',
+    modelPreset: 'large-v3-turbo',
+    numBeams: 2,
     translatorEngine: 'qwen-1.5b',
   },
   {
@@ -61,20 +61,6 @@ export const CAPTION_QUALITY_PROFILES: CaptionQualityProfile[] = [
     numBeams: 4,
     translatorEngine: 'qwen-1.5b',
   },
-];
-
-export const WHISPER_MODEL_OPTIONS: { value: WhisperModelPreset; label: string; badge: string }[] = [
-  { value: 'tiny.en', label: 'tiny.en', badge: 'Lightest' },
-  { value: 'base.en', label: 'base.en', badge: 'Fast' },
-  { value: 'small.en', label: 'small.en', badge: 'Clear EN' },
-  { value: 'distil-small.en', label: 'distil-small.en', badge: 'Fast + Crisp' },
-  { value: 'large-v3-turbo', label: 'large-v3-turbo', badge: 'Max ASR' },
-];
-
-export const BEAM_SIZE_OPTIONS: { value: CaptionBeamSize; label: string }[] = [
-  { value: 1, label: '1x (Fast)' },
-  { value: 2, label: '2x' },
-  { value: 4, label: '4x (Best)' },
 ];
 
 export const TRANSLATOR_ENGINE_OPTIONS: {
