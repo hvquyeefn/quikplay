@@ -785,12 +785,6 @@ function quikplaySharedDbPlugin() {
 }
 export default defineConfig({
     plugins: [react(), quikplaySharedDbPlugin()],
-    optimizeDeps: {
-        exclude: ['@huggingface/transformers'],
-    },
-    worker: {
-        format: 'es',
-    },
     build: {
         target: 'esnext',
     },
