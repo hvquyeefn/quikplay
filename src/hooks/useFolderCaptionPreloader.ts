@@ -220,6 +220,40 @@ export function useFolderCaptionPreloader({
     });
   }, [updateQueue]);
 
+  const buildSummary = useCallback(
+    (
+      v: LibraryVideo,
+      rec: CaptionRecord,
+      targetTrackId: string,
+    ): VideoCaptionSummary => {
+      const knownDuration = v.duration ?? rec.duration ?? null;
+      const trackSummaries = summarizeCaptionTracks(rec, knownDuration);
+      const activeTrack = resolveActiveCaptionTrack(rec);
+      const activeSummary = activeTrack
+        ? trackSummaries.find((t) => t.trackId === activeTrack.trackId)
+        : undefined;
+      const targetTrack = trackSummaries.find((t) => t.trackId === targetTrackId);
+      const matchingAnyPreset = trackSummaries.find(
+        (t) => t.modelPreset === modelPresetRef.current,
+      );
+      const primaryTrack = targetTrack ?? activeSummary ?? trackSummaries[0];
+
+      return {
+        videoId: v.id,
+        cuesCount: activeTrack ? activeTrack.cues.length : (rec.cues?.length ?? 0),
+        processedSeconds: primaryTrack?.processedSeconds ?? 0,
+        duration: knownDuration,
+        completed: Boolean(targetTrack?.completed),
+        recordCompleted: trackSummaries.some((t) => t.completed),
+        modelPreset: activeTrack?.modelPreset ?? rec.modelPreset,
+        isTargetPreset: Boolean(targetTrack ?? matchingAnyPreset),
+        activeTrackId: activeTrack?.trackId,
+        tracks: trackSummaries,
+      };
+    },
+    [],
+  );
+
   const refreshSummaries = useCallback(async () => {
     try {
       const allRecords = await captionStore.getAll();
@@ -238,44 +272,51 @@ export function useFolderCaptionPreloader({
       for (const v of allVideosRef.current) {
         const rec = byId.get(v.id);
         if (!rec) continue;
-        const knownDuration = v.duration ?? rec.duration ?? null;
-        const trackSummaries = summarizeCaptionTracks(rec, knownDuration);
-        const activeTrack = resolveActiveCaptionTrack(rec);
-        const activeSummary = activeTrack
-          ? trackSummaries.find((t) => t.trackId === activeTrack.trackId)
-          : undefined;
-        const targetTrack = trackSummaries.find((t) => t.trackId === targetTrackId);
-        const matchingAnyPreset = trackSummaries.find(
-          (t) => t.modelPreset === modelPresetRef.current,
-        );
-        const primaryTrack = targetTrack ?? activeSummary ?? trackSummaries[0];
-
-        next[v.id] = {
-          videoId: v.id,
-          cuesCount: activeTrack ? activeTrack.cues.length : (rec.cues?.length ?? 0),
-          processedSeconds: primaryTrack?.processedSeconds ?? 0,
-          duration: knownDuration,
-          completed: Boolean(targetTrack?.completed),
-          recordCompleted: trackSummaries.some((t) => t.completed),
-          modelPreset: activeTrack?.modelPreset ?? rec.modelPreset,
-          isTargetPreset: Boolean(targetTrack ?? matchingAnyPreset),
-          activeTrackId: activeTrack?.trackId,
-          tracks: trackSummaries,
-        };
+        next[v.id] = buildSummary(v, rec, targetTrackId);
       }
       setSummaries(next);
     } catch {
       // ignore cache read errors
     }
-  }, []);
+  }, [buildSummary]);
+
+  const refreshSummaryForVideo = useCallback(
+    async (videoId: string) => {
+      try {
+        const v = allVideosRef.current.find((item) => item.id === videoId);
+        if (!v) return;
+        const rec = await captionStore.get(videoId);
+        const targetTrackId = getCaptionTrackId({
+          modelPreset: modelPresetRef.current,
+          numBeams: numBeamsRef.current,
+          translatorEngine: translatorEngineRef.current,
+        });
+        setSummaries((prev) => {
+          if (!rec) {
+            if (!prev[videoId]) return prev;
+            const next = { ...prev };
+            delete next[videoId];
+            return next;
+          }
+          return {
+            ...prev,
+            [videoId]: buildSummary(v, rec, targetTrackId),
+          };
+        });
+      } catch {
+        // ignore cache read errors
+      }
+    },
+    [buildSummary],
+  );
 
   useEffect(() => {
     void refreshSummaries();
   }, [allVideos, modelPreset, numBeams, translatorEngine, refreshSummaries]);
 
   useEffect(() => {
-    const unsubCache = captionWorkerClient.subscribeCacheUpdated(() => {
-      void refreshSummaries();
+    const unsubCache = captionWorkerClient.subscribeCacheUpdated((updatedVideoId) => {
+      void refreshSummaryForVideo(updatedVideoId);
     });
     const unsubProgress = captionWorkerClient.subscribeProgress((prog) => {
       if (loopActiveRef.current) {
@@ -293,7 +334,7 @@ export function useFolderCaptionPreloader({
       unsubProgress();
       unsubState();
     };
-  }, [refreshSummaries]);
+  }, [refreshSummaryForVideo]);
 
   const pauseQueue = useCallback(() => {
     pendingAutoResumeRef.current = false;
@@ -369,6 +410,7 @@ export function useFolderCaptionPreloader({
 
         let extractor: VideoAudioExtractor | null = null;
         let pendingTranslatePromise: Promise<void> = Promise.resolve();
+        let flushPendingSilentOnAbort: (() => Promise<void>) | null = null;
 
         try {
           await captionWorkerClient.initModels(itemPreset, 'low', itemTranslator);
@@ -425,12 +467,15 @@ export function useFolderCaptionPreloader({
             : [];
           let plannedWindows: CaptionWindow[] = [...windows];
           let cursor = 0;
+          let silentChunksPendingFlush = 0;
 
           const persistTrackProgress = async (
             nextCues: CaptionCue[],
             nextWindows: CaptionWindow[],
             segPct: number,
           ) => {
+            silentChunksPendingFlush = 0;
+            flushPendingSilentOnAbort = null;
             const isNowDone = isRangeCovered(nextWindows, 0, Math.max(0, totalDuration - 0.5));
             const latestRecord = await captionStore.get(liveVideo.id).catch(() => undefined);
             const track: CaptionTrack = {
@@ -545,11 +590,29 @@ export function useFolderCaptionPreloader({
               }
 
               windows = mergeWindows([...windows, { start: segStart, end: segEnd }]);
-              await persistTrackProgress(cues, windows, segPct);
+              silentChunksPendingFlush += 1;
+              flushPendingSilentOnAbort = async () => {
+                const partialPct = Math.min(99, Math.round((cursor / totalDuration) * 100));
+                await persistTrackProgress(cues, windows, partialPct).catch(() => {});
+              };
+              const isTailDone = isRangeCovered(windows, 0, Math.max(0, totalDuration - 0.5));
+              if (isTailDone || silentChunksPendingFlush >= 4) {
+                await persistTrackProgress(cues, windows, segPct);
+              } else {
+                updateQueue((prev) =>
+                  prev.map((item) =>
+                    item.videoId === nextItem.videoId ? { ...item, progressPct: segPct } : item,
+                  ),
+                );
+              }
             }
           }
 
           await pendingTranslatePromise;
+
+          if (silentChunksPendingFlush > 0 && !itemController.signal.aborted) {
+            await persistTrackProgress(cues, windows, 100);
+          }
 
           if (!itemController.signal.aborted) {
             updateQueue((prev) =>
@@ -564,6 +627,7 @@ export function useFolderCaptionPreloader({
           await pendingTranslatePromise.catch(() => {});
           if (err instanceof DOMException && err.name === 'AbortError') {
             if (!removedWhileProcessingRef.current.has(nextItem.videoId)) {
+              await flushPendingSilentOnAbort?.();
               updateQueue((prev) =>
                 prev.map((item) =>
                   item.videoId === nextItem.videoId && item.status === 'processing'
