@@ -145,26 +145,41 @@ async function getAsrPipeline(
   asrPipelinePromise = (async () => {
     const webgpu = await detectWebGpu();
     if (webgpu.available) {
-      const encoderCandidates = webgpu.fp16 ? (['fp16', 'fp32'] as const) : (['fp32'] as const);
-      const dtypeCandidates =
-        preset === 'tiny.en' ? (['q4'] as const) : (['q8', 'q4'] as const);
+      // large-v3-turbo fp32 is 2.55 GB and fp16 is 1.27 GB, which overflows WASM32/WebGPU staging memory (std::bad_alloc).
+      const dtypeConfigs: Array<{
+        encoder_model: 'fp16' | 'fp32' | 'q4f16' | 'q4';
+        decoder_model_merged: 'q8' | 'q4' | 'q4f16';
+      }> =
+        preset === 'large-v3-turbo'
+          ? webgpu.fp16
+            ? [
+                { encoder_model: 'q4f16', decoder_model_merged: 'q4f16' },
+                { encoder_model: 'q4', decoder_model_merged: 'q4' },
+              ]
+            : [{ encoder_model: 'q4', decoder_model_merged: 'q4' }]
+          : preset === 'tiny.en'
+            ? (webgpu.fp16 ? (['fp16', 'fp32'] as const) : (['fp32'] as const)).map((enc) => ({
+                encoder_model: enc,
+                decoder_model_merged: 'q4' as const,
+              }))
+            : (webgpu.fp16 ? (['fp16', 'fp32'] as const) : (['fp32'] as const)).flatMap((enc) =>
+                (['q8', 'q4'] as const).map((dec) => ({
+                  encoder_model: enc,
+                  decoder_model_merged: dec,
+                })),
+              );
 
-      for (const encoderDtype of encoderCandidates) {
-        for (const decoderDtype of dtypeCandidates) {
-          try {
-            const pipe = await pipeline('automatic-speech-recognition', modelId, {
-              device: 'webgpu',
-              dtype: {
-                encoder_model: encoderDtype,
-                decoder_model_merged: decoderDtype,
-              },
-              progress_callback: progressCallback,
-            });
-            activeAsrBackend = 'webgpu';
-            return pipe;
-          } catch {
-            // Try next precision or fall back to WASM.
-          }
+      for (const dtype of dtypeConfigs) {
+        try {
+          const pipe = await pipeline('automatic-speech-recognition', modelId, {
+            device: 'webgpu',
+            dtype,
+            progress_callback: progressCallback,
+          });
+          activeAsrBackend = 'webgpu';
+          return pipe;
+        } catch {
+          // Try next precision or fall back to WASM.
         }
       }
     }

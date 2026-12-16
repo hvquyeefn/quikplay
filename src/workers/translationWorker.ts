@@ -51,6 +51,11 @@ let activeTranslatorBackend: 'webgpu' | 'wasm' = 'wasm';
 let translationPipePromise: Promise<TranslationPipeline> | null = null;
 let llmPipePromise: Promise<TextGenerationPipeline> | null = null;
 let opusFallbackPromise: Promise<TranslationPipeline> | null = null;
+const resolvedEngineOverrides = new Map<TranslatorEngine, TranslatorEngine>();
+
+function resolveRequestedEngine(engine: TranslatorEngine): TranslatorEngine {
+  return resolvedEngineOverrides.get(engine) ?? engine;
+}
 
 function createProgressTracker() {
   const files = new Map<string, { loaded: number; total: number }>();
@@ -204,6 +209,80 @@ async function getTranslationPipeline(engine: 'opus-mt' | 'nllb-600m'): Promise<
   return translationPipePromise;
 }
 
+async function tryLoadLlmEngine(
+  engine: 'qwen-0.5b' | 'qwen-1.5b',
+  progressCallback: (info: ProgressInfo) => void,
+): Promise<TextGenerationPipeline> {
+  const modelId = MODEL_IDS[engine];
+  const webgpu = await detectWebGpu();
+  if (webgpu.available) {
+    // Qwen2.5-1.5B q4 is 1.79 GB and triggers WASM32 std::bad_alloc; only try q4f16 (1.22 GB) for 1.5B.
+    const candidates =
+      engine === 'qwen-1.5b'
+        ? webgpu.fp16
+          ? (['q4f16'] as const)
+          : ([] as const)
+        : webgpu.fp16
+          ? (['q4f16', 'q4'] as const)
+          : (['q4'] as const);
+    for (const dtype of candidates) {
+      try {
+        const pipe = await pipeline('text-generation', modelId, {
+          device: 'webgpu',
+          dtype,
+          progress_callback: progressCallback,
+        });
+        activeTranslatorBackend = 'webgpu';
+        return pipe;
+      } catch {
+        // Try next dtype or fall back below.
+      }
+    }
+  }
+
+  // Only attempt WASM q4 for qwen-0.5b (786 MB); qwen-1.5b q4 (1.79 GB) overflows WASM32 heap.
+  if (engine === 'qwen-1.5b') {
+    throw new Error('Qwen2.5-1.5B requires WebGPU FP16; falling back to lighter translator.');
+  }
+
+  const pipe = await pipeline('text-generation', modelId, {
+    device: 'wasm',
+    dtype: 'q4',
+    progress_callback: progressCallback,
+  });
+  activeTranslatorBackend = 'wasm';
+  return pipe;
+}
+
+async function loadTranslatorWithFallback(requestedEngine: TranslatorEngine): Promise<{
+  engine: TranslatorEngine;
+}> {
+  const effectiveEngine = resolveRequestedEngine(requestedEngine);
+  if (effectiveEngine !== 'qwen-0.5b' && effectiveEngine !== 'qwen-1.5b') {
+    await getTranslationPipeline(effectiveEngine);
+    return { engine: effectiveEngine };
+  }
+
+  try {
+    await getLlmPipeline(effectiveEngine);
+    return { engine: effectiveEngine };
+  } catch {
+    // Fall back from qwen-1.5b -> qwen-0.5b -> opus-mt on WebGPU/WASM session OOM (std::bad_alloc).
+    if (effectiveEngine === 'qwen-1.5b') {
+      try {
+        await getLlmPipeline('qwen-0.5b');
+        resolvedEngineOverrides.set('qwen-1.5b', 'qwen-0.5b');
+        return { engine: 'qwen-0.5b' };
+      } catch {
+        // Fall through to opus-mt below
+      }
+    }
+    await getTranslationPipeline('opus-mt');
+    resolvedEngineOverrides.set(requestedEngine, 'opus-mt');
+    return { engine: 'opus-mt' };
+  }
+}
+
 async function getLlmPipeline(engine: 'qwen-0.5b' | 'qwen-1.5b'): Promise<TextGenerationPipeline> {
   if (llmPipePromise && activeEngine === engine) {
     return llmPipePromise;
@@ -211,36 +290,9 @@ async function getLlmPipeline(engine: 'qwen-0.5b' | 'qwen-1.5b'): Promise<TextGe
 
   await disposeActivePipelines();
   activeEngine = engine;
-  const modelId = MODEL_IDS[engine];
   const progressCallback = createProgressTracker();
 
-  llmPipePromise = (async () => {
-    const webgpu = await detectWebGpu();
-    if (webgpu.available) {
-      const candidates = webgpu.fp16 ? (['q4f16', 'q4'] as const) : (['q4'] as const);
-      for (const dtype of candidates) {
-        try {
-          const pipe = await pipeline('text-generation', modelId, {
-            device: 'webgpu',
-            dtype,
-            progress_callback: progressCallback,
-          });
-          activeTranslatorBackend = 'webgpu';
-          return pipe;
-        } catch {
-          // Try next dtype
-        }
-      }
-    }
-
-    const pipe = await pipeline('text-generation', modelId, {
-      device: 'wasm',
-      dtype: 'q4',
-      progress_callback: progressCallback,
-    });
-    activeTranslatorBackend = 'wasm';
-    return pipe;
-  })().catch((err) => {
+  llmPipePromise = tryLoadLlmEngine(engine, progressCallback).catch((err) => {
     llmPipePromise = null;
     activeEngine = null;
     throw err;
@@ -550,15 +602,16 @@ self.addEventListener('message', (event: MessageEvent<TranslationInboundMessage>
   }
 
   if (msg.type === 'INIT') {
-    const engine = msg.engine ?? 'opus-mt';
+    const requestedEngine = msg.engine ?? 'opus-mt';
     workChain = workChain.then(async () => {
       try {
-        if (engine === 'qwen-0.5b' || engine === 'qwen-1.5b') {
-          await getLlmPipeline(engine);
-        } else {
-          await getTranslationPipeline(engine);
-        }
-        self.postMessage({ type: 'TRANSLATOR_READY', engine, backend: activeTranslatorBackend });
+        const { engine: loadedEngine } = await loadTranslatorWithFallback(requestedEngine);
+        self.postMessage({
+          type: 'TRANSLATOR_READY',
+          engine: loadedEngine,
+          requestedEngine,
+          backend: activeTranslatorBackend,
+        });
       } catch (err) {
         self.postMessage({
           type: 'ERROR',
@@ -570,7 +623,7 @@ self.addEventListener('message', (event: MessageEvent<TranslationInboundMessage>
   }
 
   if (msg.type === 'TRANSLATE') {
-    const engine = msg.engine ?? 'opus-mt';
+    const requestedEngine = msg.engine ?? 'opus-mt';
     workChain = workChain.then(async () => {
       if (msg.generation < currentGeneration) {
         self.postMessage({ type: 'TRANSLATE_SKIPPED', jobId: msg.jobId });
@@ -587,22 +640,28 @@ self.addEventListener('message', (event: MessageEvent<TranslationInboundMessage>
           return;
         }
 
+        const { engine: loadedEngine } = await loadTranslatorWithFallback(requestedEngine);
         const translations =
-          engine === 'qwen-0.5b' || engine === 'qwen-1.5b'
+          loadedEngine === 'qwen-0.5b' || loadedEngine === 'qwen-1.5b'
             ? await translateWithContextLlm(
-                engine,
+                loadedEngine,
                 msg.texts,
                 msg.contextBefore ?? [],
                 msg.generation,
               )
-            : await translateWithSentenceModel(engine, msg.texts, msg.generation);
+            : await translateWithSentenceModel(loadedEngine, msg.texts, msg.generation);
 
         if (translations === null || msg.generation < currentGeneration) {
           self.postMessage({ type: 'TRANSLATE_SKIPPED', jobId: msg.jobId });
           return;
         }
 
-        self.postMessage({ type: 'TRANSLATOR_READY', engine, backend: activeTranslatorBackend });
+        self.postMessage({
+          type: 'TRANSLATOR_READY',
+          engine: loadedEngine,
+          requestedEngine,
+          backend: activeTranslatorBackend,
+        });
         self.postMessage({
           type: 'TRANSLATE_RESULT',
           jobId: msg.jobId,

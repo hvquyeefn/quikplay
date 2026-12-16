@@ -25,6 +25,8 @@ interface AsrOutboundMessage {
 interface TranslatorOutboundMessage {
   type: 'MODEL_PROGRESS' | 'TRANSLATOR_READY' | 'TRANSLATE_RESULT' | 'TRANSLATE_SKIPPED' | 'TRANSLATE_ERROR' | 'ERROR';
   data?: CaptionModelProgress;
+  engine?: TranslatorEngine;
+  requestedEngine?: TranslatorEngine;
   backend?: 'webgpu' | 'wasm';
   jobId?: number;
   translations?: string[];
@@ -115,6 +117,7 @@ class CaptionWorkerClient {
 
   private loadedPreset: WhisperModelPreset | null = null;
   private loadedTranslatorEngine: TranslatorEngine | null = null;
+  private fallbackTranslatorEngines = new Map<TranslatorEngine, TranslatorEngine>();
   private asrReady = false;
   private translatorReady = false;
   private backend: 'webgpu' | 'wasm' | null = null;
@@ -248,6 +251,12 @@ class CaptionWorkerClient {
 
     if (msg.type === 'TRANSLATOR_READY') {
       this.translatorReady = true;
+      if (msg.engine) {
+        this.loadedTranslatorEngine = msg.engine;
+        if (msg.requestedEngine && msg.requestedEngine !== msg.engine) {
+          this.fallbackTranslatorEngines.set(msg.requestedEngine, msg.engine);
+        }
+      }
       if (msg.backend) this.translatorBackend = msg.backend;
       this.notifyState();
       if (this.activeTranslatorTask?.kind === 'init') {
@@ -362,30 +371,31 @@ class CaptionWorkerClient {
         continue;
       }
 
+      const effectiveEngine = this.resolveTranslatorEngine(next.engine);
       if (next.kind === 'init') {
-        if (this.translatorReady && this.loadedTranslatorEngine === next.engine) {
+        if (this.translatorReady && this.loadedTranslatorEngine === effectiveEngine) {
           next.resolve();
           continue;
         }
         this.activeTranslatorTask = next;
         this.translatorReady = false;
-        this.loadedTranslatorEngine = next.engine;
-        this.getTranslatorWorker().postMessage({ type: 'INIT', engine: next.engine });
+        this.loadedTranslatorEngine = effectiveEngine;
+        this.getTranslatorWorker().postMessage({ type: 'INIT', engine: effectiveEngine });
         return;
       }
 
       this.activeTranslatorTask = next;
       const jobId = this.nextTranslatorJobId++;
       this.activeTranslatorJobId = jobId;
-      if (this.loadedTranslatorEngine !== next.engine) {
+      if (this.loadedTranslatorEngine !== effectiveEngine) {
         this.translatorReady = false;
-        this.loadedTranslatorEngine = next.engine;
+        this.loadedTranslatorEngine = effectiveEngine;
       }
       this.getTranslatorWorker().postMessage({
         type: 'TRANSLATE',
         jobId,
         generation: this.translatorGeneration,
-        engine: next.engine,
+        engine: effectiveEngine,
         texts: next.texts,
         contextBefore: next.contextBefore,
       });
@@ -393,12 +403,17 @@ class CaptionWorkerClient {
     }
   }
 
+  private resolveTranslatorEngine(engine: TranslatorEngine): TranslatorEngine {
+    return this.fallbackTranslatorEngines.get(engine) ?? engine;
+  }
+
   isReady(
     modelPreset: WhisperModelPreset,
     translatorEngine: TranslatorEngine = 'opus-mt',
   ): boolean {
+    const effectiveEngine = this.resolveTranslatorEngine(translatorEngine);
     const translatorOk =
-      this.translatorReady && this.loadedTranslatorEngine === translatorEngine;
+      this.translatorReady && this.loadedTranslatorEngine === effectiveEngine;
     return this.asrReady && translatorOk && this.loadedPreset === modelPreset;
   }
 
@@ -415,10 +430,10 @@ class CaptionWorkerClient {
     priority: WorkerPriority = 'high',
     translatorEngine: TranslatorEngine = 'opus-mt',
   ): Promise<'webgpu' | 'wasm' | null> {
-    const asrInitPromise =
+    const resolvedBackend =
       this.asrReady && this.loadedPreset === modelPreset
-        ? Promise.resolve(this.backend)
-        : new Promise<'webgpu' | 'wasm' | null>((resolve, reject) => {
+        ? this.backend
+        : await new Promise<'webgpu' | 'wasm' | null>((resolve, reject) => {
             insertByPriority(this.asrQueue, {
               kind: 'init',
               priority,
@@ -429,21 +444,21 @@ class CaptionWorkerClient {
             this.pumpAsrQueue();
           });
 
-    const translatorInitPromise =
-      this.translatorReady && this.loadedTranslatorEngine === translatorEngine
-        ? Promise.resolve()
-        : new Promise<void>((resolve, reject) => {
-            insertByPriority(this.translatorQueue, {
-              kind: 'init',
-              priority,
-              engine: translatorEngine,
-              resolve,
-              reject,
-            });
-            this.pumpTranslatorQueue();
-          });
+    // Initialize translator after ASR finishes so both heavy ONNX sessions never allocate WASM/WebGPU buffers concurrently.
+    const effectiveEngine = this.resolveTranslatorEngine(translatorEngine);
+    if (!(this.translatorReady && this.loadedTranslatorEngine === effectiveEngine)) {
+      await new Promise<void>((resolve, reject) => {
+        insertByPriority(this.translatorQueue, {
+          kind: 'init',
+          priority,
+          engine: effectiveEngine,
+          resolve,
+          reject,
+        });
+        this.pumpTranslatorQueue();
+      });
+    }
 
-    const [resolvedBackend] = await Promise.all([asrInitPromise, translatorInitPromise]);
     return resolvedBackend;
   }
 
