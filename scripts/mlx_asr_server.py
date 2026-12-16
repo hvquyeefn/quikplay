@@ -59,18 +59,29 @@ def _get_separator():
         return _separator
     from demucs_mlx import Separator
 
-    # shifts=0 + overlap=0.10 + compile=True speeds up single-stem vocal isolation by ~25% with negligible quality diff.
+    # batch_size=1 + compile=False splits Metal GPU work into small sub-batches (<0.5s each),
+    # preventing macOS kIOGPUCommandBufferCallbackErrorTimeout while staying faster on M1.
     sep = Separator(
         model=DEMUCS_MODEL,
         shifts=0,
         overlap=0.10,
+        batch_size=1,
+        compile=False,
         stem="vocals",
-        compile=True,
         progress=False,
     )
     _separator = sep
     _demucs_loaded = True
     return _separator
+
+
+def _clear_mlx_cache() -> None:
+    clear_fn = getattr(mx, "clear_cache", None)
+    if callable(clear_fn):
+        try:
+            clear_fn()
+        except Exception:
+            pass
 
 
 def _ensure_whisper_loaded():
@@ -190,42 +201,58 @@ def _transcribe_on_mlx_thread(
             }
         active_audio, pre_offset_sec = pre_trimmed
 
-        # 2) Vocal separation + soft-whisper conditioning.
-        if vocal_sep:
-            vocals_16k = _isolate_vocals_mlx(active_audio, src_sr)
-            conditioned_res = _condition_isolated_vocals(vocals_16k)
-        else:
-            resampled = _resample_audio(active_audio, src_sr, WHISPER_SAMPLE_RATE)
-            conditioned_res = _condition_isolated_vocals(resampled)
+        # 2) Vocal separation + soft-whisper conditioning (with 1 safe retry on transient Metal GPU timeout).
+        def _run_asr_pipeline():
+            if vocal_sep:
+                vocals_16k = _isolate_vocals_mlx(active_audio, src_sr)
+                conditioned_res = _condition_isolated_vocals(vocals_16k)
+            else:
+                resampled = _resample_audio(active_audio, src_sr, WHISPER_SAMPLE_RATE)
+                conditioned_res = _condition_isolated_vocals(resampled)
 
-        if conditioned_res is None:
+            if conditioned_res is None:
+                return None, None, None
+
+            conditioned, vocal_offset_sec = conditioned_res
+            effective_start = chunk_start + pre_offset_sec + vocal_offset_sec
+
+            resolved_lang = language if language is not None else _get_cached_video_lang(video_id)
+            transcribe_kwargs: Dict[str, Any] = {
+                "path_or_hf_repo": WHISPER_REPO,
+                "fp16": True,
+                "word_timestamps": False,
+                "condition_on_previous_text": False,
+                "no_speech_threshold": 0.55,
+                "compression_ratio_threshold": 2.2,
+                "temperature": 0.0,
+            }
+            if resolved_lang is not None:
+                transcribe_kwargs["language"] = resolved_lang
+
+            result = mlx_whisper.transcribe(conditioned, **transcribe_kwargs)
+            return result, conditioned, effective_start
+
+        try:
+            result, conditioned, effective_start = _run_asr_pipeline()
+        except RuntimeError as gpu_err:
+            if "Timeout" in str(gpu_err) or "kIOGPU" in str(gpu_err):
+                _clear_mlx_cache()
+                import time
+                time.sleep(0.35)
+                result, conditioned, effective_start = _run_asr_pipeline()
+            else:
+                raise
+        finally:
+            _clear_mlx_cache()
+
+        if result is None or conditioned is None or effective_start is None:
             return {
                 "segments": [],
                 "language": None,
                 "vocal_isolated": vocal_sep,
             }
 
-        conditioned, vocal_offset_sec = conditioned_res
-        effective_start = chunk_start + pre_offset_sec + vocal_offset_sec
-
-        # 3) Reuse detected language across chunks of the same video in Auto mode
-        #    (saves ~1.36s per 30s chunk by skipping redundant Large-v3 encoder detect_language pass).
         resolved_lang = language if language is not None else _get_cached_video_lang(video_id)
-
-        # word_timestamps=False + temperature=0.0 cuts Whisper decode time by 2x-9x without losing segment timing.
-        transcribe_kwargs: Dict[str, Any] = {
-            "path_or_hf_repo": WHISPER_REPO,
-            "fp16": True,
-            "word_timestamps": False,
-            "condition_on_previous_text": False,
-            "no_speech_threshold": 0.55,
-            "compression_ratio_threshold": 2.2,
-            "temperature": 0.0,
-        }
-        if resolved_lang is not None:
-            transcribe_kwargs["language"] = resolved_lang
-
-        result = mlx_whisper.transcribe(conditioned, **transcribe_kwargs)
         detected_lang = result.get("language") or resolved_lang
         if language is None and detected_lang and result.get("segments"):
             _set_cached_video_lang(video_id, str(detected_lang))

@@ -632,6 +632,14 @@ export function useFolderCaptionPreloader({
                 };
               }
 
+              // Ensure previous chunk's Ollama Metal translation finished BEFORE firing MLX Demucs/Whisper
+              // on the same Apple Silicon GPU (prevents kIOGPUCommandBufferCallbackErrorTimeout contention),
+              // while CPU audio prefetch above stays overlapped!
+              await pendingTranslatePromise;
+              if (itemController.signal.aborted || !isQueueRunningRef.current) {
+                throw new DOMException('Aborted', 'AbortError');
+              }
+
               // Step A: Run MLX Large-v3 + Demucs local server.
               const asrResult = await captionWorkerClient.transcribeChunk({
                 priority: 'low',
@@ -653,13 +661,7 @@ export function useFolderCaptionPreloader({
               plannedWindows = mergeWindows([...plannedWindows, { start: segStart, end: segEnd }]);
               const segPct = Math.min(100, Math.round((segEnd / totalDuration) * 100));
 
-              // Step B: Ensure previous chunk's translation & persistence completed in order.
-              await pendingTranslatePromise;
-              if (itemController.signal.aborted || !isQueueRunningRef.current) {
-                throw new DOMException('Aborted', 'AbortError');
-              }
-
-              // Step C: Dispatch translation to translatorWorker WITHOUT blocking next Whisper ASR chunk!
+              // Step B: Dispatch Ollama translation cleanly (awaited before next GPU ASR chunk).
               pendingTranslatePromise = (async () => {
                 const recentCues = cues.filter((c) => c.end <= segStart + 0.2).slice(-3);
                 const contextBefore = recentCues.map((c) => c.en);
