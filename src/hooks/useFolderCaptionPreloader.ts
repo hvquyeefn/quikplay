@@ -49,7 +49,8 @@ function isValidWhisperPreset(val: unknown): val is WhisperModelPreset {
     val === 'base.en' ||
     val === 'small.en' ||
     val === 'distil-small.en' ||
-    val === 'large-v3-turbo'
+    val === 'large-v3-turbo' ||
+    val === 'mlx-large-v3'
   );
 }
 
@@ -146,7 +147,7 @@ export function useFolderCaptionPreloader({
   const [isQueueRunning, setIsQueueRunning] = useState(false);
   const [queueError, setQueueError] = useState<string | null>(null);
   const [modelProgress, setModelProgress] = useState<CaptionModelProgress | null>(null);
-  const [asrBackend, setAsrBackend] = useState<'webgpu' | 'wasm' | null>(() =>
+  const [asrBackend, setAsrBackend] = useState<'webgpu' | 'wasm' | 'local' | null>(() =>
     captionWorkerClient.getBackend(),
   );
   const [translatorBackend, setTranslatorBackend] = useState<'webgpu' | 'wasm' | 'local' | null>(() =>
@@ -531,20 +532,22 @@ export function useFolderCaptionPreloader({
             const segStart = nextRange.start;
             const chunkEnd = nextRange.end;
 
-            const extracted = await extractor.extractChunk(segStart, chunkEnd);
+            const extracted = await extractor.extractChunk(segStart, chunkEnd, {
+              rawUncompressed: itemPreset === 'mlx-large-v3',
+            });
             if (itemController.signal.aborted || !isQueueRunningRef.current) {
               throw new DOMException('Aborted', 'AbortError');
             }
 
             if (extracted.hasSpeechEnergy && extracted.audio.length > 0) {
-              // Step A: Run Silero VAD + Whisper ASR on asrWorker with smart boundary splitting.
+              // Step A: Run Silero VAD + Whisper ASR on asrWorker (or MLX Large-v3 + Demucs local server).
               const asrResult = await captionWorkerClient.transcribeChunk({
                 priority: 'low',
                 modelPreset: itemPreset,
                 numBeams: itemBeams,
                 chunkStartSec: segStart,
                 chunkEndSec: chunkEnd,
-                allowSmartSplit: nextRange.canSplit,
+                allowSmartSplit: itemPreset === 'mlx-large-v3' ? false : nextRange.canSplit,
                 audio: extracted.audio,
                 signal: itemController.signal,
               });

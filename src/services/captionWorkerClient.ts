@@ -8,7 +8,15 @@ import type {
 } from '../types/captions';
 import { stripCaptionArtifacts } from '../utils/captionText';
 import type { AsrSegment } from '../workers/captionWorker';
+import {
+  ensureMlxAsrModelsReady,
+  loadMlxAsrConfig,
+  transcribeWithMlxAsr,
+  type MlxAsrConfig,
+} from './mlxAsrService';
 import { loadOllamaConfig, type OllamaConfig } from './ollamaService';
+
+export type CaptionBackend = 'webgpu' | 'wasm' | 'local';
 
 export type WorkerPriority = 'high' | 'low';
 
@@ -38,7 +46,7 @@ interface QueuedAsrInitTask {
   kind: 'init';
   priority: WorkerPriority;
   modelPreset: WhisperModelPreset;
-  resolve: (backend: 'webgpu' | 'wasm' | null) => void;
+  resolve: (backend: CaptionBackend | null) => void;
   reject: (err: Error) => void;
 }
 
@@ -57,7 +65,7 @@ interface QueuedAsrChunkTask {
   resolve: (result: {
     segments: AsrSegment[];
     effectiveEndSec: number;
-    backend: 'webgpu' | 'wasm' | null;
+    backend: CaptionBackend | null;
   }) => void;
   reject: (err: Error) => void;
 }
@@ -122,16 +130,17 @@ class CaptionWorkerClient {
   private fallbackTranslatorEngines = new Map<TranslatorEngine, TranslatorEngine>();
   private asrReady = false;
   private translatorReady = false;
-  private backend: 'webgpu' | 'wasm' | null = null;
-  private translatorBackend: 'webgpu' | 'wasm' | 'local' | null = null;
+  private backend: CaptionBackend | null = null;
+  private translatorBackend: CaptionBackend | null = null;
   private ollamaConfig: OllamaConfig = loadOllamaConfig();
+  private mlxConfig: MlxAsrConfig = loadMlxAsrConfig();
 
   private progressListeners = new Set<(progress: CaptionModelProgress | null) => void>();
   private stateListeners = new Set<
     (state: {
       modelsReady: boolean;
-      backend: 'webgpu' | 'wasm' | null;
-      translatorBackend: 'webgpu' | 'wasm' | 'local' | null;
+      backend: CaptionBackend | null;
+      translatorBackend: CaptionBackend | null;
       translatorEngine: TranslatorEngine | null;
     }) => void
   >();
@@ -143,6 +152,10 @@ class CaptionWorkerClient {
     if (changed && this.loadedTranslatorEngine === 'ollama') {
       this.translatorReady = false;
     }
+  }
+
+  setMlxAsrConfig(config: MlxAsrConfig): void {
+    this.mlxConfig = { ...config };
   }
   private cacheListeners = new Set<(videoId: string) => void>();
 
@@ -435,11 +448,11 @@ class CaptionWorkerClient {
     return this.asrReady && translatorOk && this.loadedPreset === modelPreset;
   }
 
-  getBackend(): 'webgpu' | 'wasm' | null {
+  getBackend(): CaptionBackend | null {
     return this.backend;
   }
 
-  getTranslatorBackend(): 'webgpu' | 'wasm' | 'local' | null {
+  getTranslatorBackend(): CaptionBackend | null {
     return this.translatorBackend;
   }
 
@@ -447,20 +460,39 @@ class CaptionWorkerClient {
     modelPreset: WhisperModelPreset,
     priority: WorkerPriority = 'high',
     translatorEngine: TranslatorEngine = 'opus-mt',
-  ): Promise<'webgpu' | 'wasm' | null> {
-    const resolvedBackend =
-      this.asrReady && this.loadedPreset === modelPreset
-        ? this.backend
-        : await new Promise<'webgpu' | 'wasm' | null>((resolve, reject) => {
-            insertByPriority(this.asrQueue, {
-              kind: 'init',
-              priority,
-              modelPreset,
-              resolve,
-              reject,
+  ): Promise<CaptionBackend | null> {
+    let resolvedBackend: CaptionBackend | null;
+
+    if (modelPreset === 'mlx-large-v3') {
+      try {
+        await ensureMlxAsrModelsReady(this.mlxConfig);
+      } catch (err) {
+        this.asrReady = false;
+        this.loadedPreset = null;
+        this.backend = null;
+        this.notifyState();
+        throw err instanceof Error ? err : new Error('Failed to connect to MLX ASR.');
+      }
+      this.asrReady = true;
+      this.loadedPreset = 'mlx-large-v3';
+      this.backend = 'local';
+      this.notifyState();
+      resolvedBackend = 'local';
+    } else {
+      resolvedBackend =
+        this.asrReady && this.loadedPreset === modelPreset
+          ? this.backend
+          : await new Promise<CaptionBackend | null>((resolve, reject) => {
+              insertByPriority(this.asrQueue, {
+                kind: 'init',
+                priority,
+                modelPreset,
+                resolve,
+                reject,
+              });
+              this.pumpAsrQueue();
             });
-            this.pumpAsrQueue();
-          });
+    }
 
     // Initialize translator after ASR finishes so both heavy ONNX sessions never allocate WASM/WebGPU buffers concurrently.
     const effectiveEngine = this.resolveTranslatorEngine(translatorEngine);
@@ -480,7 +512,7 @@ class CaptionWorkerClient {
     return resolvedBackend;
   }
 
-  transcribeChunk(options: {
+  async transcribeChunk(options: {
     priority: WorkerPriority;
     modelPreset: WhisperModelPreset;
     numBeams?: CaptionBeamSize;
@@ -492,10 +524,25 @@ class CaptionWorkerClient {
   }): Promise<{
     segments: AsrSegment[];
     effectiveEndSec: number;
-    backend: 'webgpu' | 'wasm' | null;
+    backend: CaptionBackend | null;
   }> {
     if (options.signal?.aborted) {
       return Promise.reject(new DOMException('Aborted', 'AbortError'));
+    }
+
+    if (options.modelPreset === 'mlx-large-v3') {
+      const mlxRes = await transcribeWithMlxAsr({
+        config: this.mlxConfig,
+        audio: options.audio,
+        chunkStartSec: options.chunkStartSec,
+        chunkEndSec: options.chunkEndSec,
+        signal: options.signal,
+      });
+      return {
+        segments: mlxRes.segments,
+        effectiveEndSec: options.chunkEndSec,
+        backend: 'local',
+      };
     }
 
     return new Promise((resolve, reject) => {
@@ -604,7 +651,8 @@ class CaptionWorkerClient {
     });
 
     return options.segments.map((seg, idx) => {
-      const cleanEn = stripCaptionArtifacts(seg.en, { stripForeign: true }) || seg.en;
+      // Preserve non-Latin characters in source transcript (Japanese, Korean, Chinese, etc.) for multilingual ASR.
+      const cleanEn = stripCaptionArtifacts(seg.en, { stripForeign: false }) || seg.en;
       const cleanVi =
         stripCaptionArtifacts(translations[idx] ?? '', { stripForeign: true }) || cleanEn;
       return {
@@ -627,7 +675,7 @@ class CaptionWorkerClient {
     audio: Float32Array;
     contextBefore?: string[];
     signal?: AbortSignal;
-  }): Promise<{ cues: CaptionCue[]; backend: 'webgpu' | 'wasm' | null }> {
+  }): Promise<{ cues: CaptionCue[]; backend: CaptionBackend | null }> {
     const asr = await this.transcribeChunk(options);
     const cues = await this.translateSegments({
       priority: options.priority,
@@ -703,8 +751,8 @@ class CaptionWorkerClient {
   subscribeState(
     listener: (state: {
       modelsReady: boolean;
-      backend: 'webgpu' | 'wasm' | null;
-      translatorBackend: 'webgpu' | 'wasm' | 'local' | null;
+      backend: CaptionBackend | null;
+      translatorBackend: CaptionBackend | null;
       translatorEngine: TranslatorEngine | null;
     }) => void,
   ): () => void {

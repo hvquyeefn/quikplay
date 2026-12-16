@@ -5,7 +5,8 @@ export type WhisperModelPreset =
   | 'base.en'
   | 'small.en'
   | 'distil-small.en'
-  | 'large-v3-turbo';
+  | 'large-v3-turbo'
+  | 'mlx-large-v3';
 
 export type CaptionFontSize = 'sm' | 'md' | 'lg';
 
@@ -23,7 +24,7 @@ export const MAX_WHISPER_MODEL: WhisperModelPreset = 'large-v3-turbo';
 export const MAX_BEAM_SIZE: CaptionBeamSize = 4;
 export const MAX_TRANSLATOR_ENGINE: TranslatorEngine = 'gemma-3-1b';
 
-export type CaptionQualityProfileId = 'fast' | 'balanced' | 'high' | 'max' | 'ollama';
+export type CaptionQualityProfileId = 'fast' | 'balanced' | 'high' | 'max' | 'ollama' | 'mlx-studio';
 
 export interface CaptionQualityProfile {
   id: CaptionQualityProfileId;
@@ -73,6 +74,14 @@ export const CAPTION_QUALITY_PROFILES: CaptionQualityProfile[] = [
     hint: 'large-v3-turbo · Beam 4x · Ollama Local LLM (Chất lượng VI cao nhất)',
     modelPreset: 'large-v3-turbo',
     numBeams: 4,
+    translatorEngine: 'ollama',
+  },
+  {
+    id: 'mlx-studio',
+    label: 'Studio MLX',
+    hint: 'mlx-large-v3 (đa ngữ) + Tách giọng Demucs · Ollama Local (Cao cấp nhất)',
+    modelPreset: 'mlx-large-v3',
+    numBeams: 1,
     translatorEngine: 'ollama',
   },
 ];

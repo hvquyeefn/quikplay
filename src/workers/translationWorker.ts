@@ -604,10 +604,10 @@ async function translateWithContextLlm(
       : contextBefore.slice(-3).map((en) => ({ en, vi: '' }));
 
   const SYSTEM_PROMPT =
-    'You are a professional English-to-Vietnamese movie subtitle translator.\n' +
+    'You are a professional multilingual movie subtitle translator translating spoken dialogue (English, Japanese, Korean, Chinese, European, etc.) into Vietnamese.\n' +
     'Rules:\n' +
-    '1. Translate EVERY line into natural, conversational spoken Vietnamese matching the dialogue pronouns (anh/em, tôi/bạn, ông/bà, etc.) from context.\n' +
-    '2. Output ONLY numbered Vietnamese lines matching input indices. NO English leftovers, NO Chinese/Japanese characters, NO notes, NO parentheses added, NO extra symbols.\n' +
+    '1. Translate EVERY line into natural, conversational spoken Vietnamese matching dialogue pronouns (anh/em, tôi/bạn, ông/bà, etc.) from context. If a line is already Vietnamese, refine/keep it natural.\n' +
+    '2. Output ONLY numbered Vietnamese lines matching input indices. NO foreign/English leftovers, NO Chinese/Japanese characters, NO notes, NO parentheses added, NO extra symbols.\n' +
     'Example:\n' +
     'Input:\n[1] Come on, we have to leave now.\n[2] Are you serious?\n' +
     'Output:\n[1] Nhanh lên, chúng ta phải đi ngay bây giờ.\n[2] Anh nói thật đấy à?';
@@ -665,7 +665,7 @@ async function translateWithContextLlm(
             {
               role: 'system',
               content:
-                'Translate this single English movie subtitle line into natural spoken Vietnamese. Output ONLY the Vietnamese translation, nothing else.',
+                'Translate this single movie subtitle line (any source language) into natural spoken Vietnamese. Output ONLY the Vietnamese translation, nothing else.',
             },
             {
               role: 'user',

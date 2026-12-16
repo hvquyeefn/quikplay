@@ -69,6 +69,7 @@ const MAX_NORMALIZE_GAIN = 2.8;
 async function conditionAndResampleToWhisperRate(
   monoSamples: Float32Array,
   sourceSampleRate: number,
+  options: { rawUncompressed?: boolean } = {},
 ): Promise<Float32Array> {
   if (monoSamples.length === 0) return monoSamples;
 
@@ -83,29 +84,39 @@ async function conditionAndResampleToWhisperRate(
   const source = offlineCtx.createBufferSource();
   source.buffer = srcBuffer;
 
-  // Band-limit audio to human speech/sibilant range (100 Hz - 6800 Hz) to cut rumble and ambient hiss.
-  const highPass = offlineCtx.createBiquadFilter();
-  highPass.type = 'highpass';
-  highPass.frequency.value = HIGHPASS_CUTOFF_HZ;
-  highPass.Q.value = 0.707;
+  if (options.rawUncompressed) {
+    // Preserve full natural dynamics and upper spectrum for Demucs MLX vocal separation.
+    const subsonicFilter = offlineCtx.createBiquadFilter();
+    subsonicFilter.type = 'highpass';
+    subsonicFilter.frequency.value = 60;
+    subsonicFilter.Q.value = 0.707;
+    source.connect(subsonicFilter);
+    subsonicFilter.connect(offlineCtx.destination);
+  } else {
+    // Band-limit audio to human speech/sibilant range (100 Hz - 6800 Hz) to cut rumble and ambient hiss.
+    const highPass = offlineCtx.createBiquadFilter();
+    highPass.type = 'highpass';
+    highPass.frequency.value = HIGHPASS_CUTOFF_HZ;
+    highPass.Q.value = 0.707;
 
-  const lowPass = offlineCtx.createBiquadFilter();
-  lowPass.type = 'lowpass';
-  lowPass.frequency.value = LOWPASS_CUTOFF_HZ;
-  lowPass.Q.value = 0.707;
+    const lowPass = offlineCtx.createBiquadFilter();
+    lowPass.type = 'lowpass';
+    lowPass.frequency.value = LOWPASS_CUTOFF_HZ;
+    lowPass.Q.value = 0.707;
 
-  // Gently compress dynamic range so whispered phrases inside loud scenes stay audible for Silero VAD.
-  const compressor = offlineCtx.createDynamicsCompressor();
-  compressor.threshold.value = -32;
-  compressor.knee.value = 18;
-  compressor.ratio.value = 2.8;
-  compressor.attack.value = 0.005;
-  compressor.release.value = 0.14;
+    // Gently compress dynamic range so whispered phrases inside loud scenes stay audible for Silero VAD.
+    const compressor = offlineCtx.createDynamicsCompressor();
+    compressor.threshold.value = -32;
+    compressor.knee.value = 18;
+    compressor.ratio.value = 2.8;
+    compressor.attack.value = 0.005;
+    compressor.release.value = 0.14;
 
-  source.connect(highPass);
-  highPass.connect(lowPass);
-  lowPass.connect(compressor);
-  compressor.connect(offlineCtx.destination);
+    source.connect(highPass);
+    highPass.connect(lowPass);
+    lowPass.connect(compressor);
+    compressor.connect(offlineCtx.destination);
+  }
   source.start(0);
 
   const rendered = await offlineCtx.startRendering();
@@ -176,10 +187,12 @@ async function finalizeMonoChunk(
   sourceRate: number,
   actualStart: number,
   actualEnd: number,
+  options: { rawUncompressed?: boolean } = {},
 ): Promise<ExtractedAudioChunk> {
   // Fast pre-check: if peak 100ms frame energy is below whisper silence floor, skip resampling.
   const preCheck = computeSpeechFrameRms(monoBuffer, sourceRate);
-  if (preCheck.rms95 < SILENCE_RMS_THRESHOLD * 0.85) {
+  const silenceFactor = options.rawUncompressed ? 0.45 : 0.85;
+  if (preCheck.rms95 < SILENCE_RMS_THRESHOLD * silenceFactor) {
     return {
       audio: new Float32Array(0),
       actualStart,
@@ -188,10 +201,10 @@ async function finalizeMonoChunk(
     };
   }
 
-  const resampled = await conditionAndResampleToWhisperRate(monoBuffer, sourceRate);
+  const resampled = await conditionAndResampleToWhisperRate(monoBuffer, sourceRate, options);
   const { rms85, rms95 } = computeSpeechFrameRms(resampled, WHISPER_SAMPLE_RATE);
-  const hasSpeechEnergy = rms95 >= SILENCE_RMS_THRESHOLD * 1.15;
-  if (hasSpeechEnergy) {
+  const hasSpeechEnergy = rms95 >= SILENCE_RMS_THRESHOLD * silenceFactor;
+  if (hasSpeechEnergy && !options.rawUncompressed) {
     normalizeSpeechLevel(resampled, Math.max(rms85, rms95 * 0.7));
   }
   return {
@@ -291,7 +304,11 @@ export class VideoAudioExtractor {
     return 0;
   }
 
-  async extractChunk(startSec: number, endSec: number): Promise<ExtractedAudioChunk> {
+  async extractChunk(
+    startSec: number,
+    endSec: number,
+    options: { rawUncompressed?: boolean } = {},
+  ): Promise<ExtractedAudioChunk> {
     const actualStart = Math.max(0, startSec);
     const actualEnd = Math.max(actualStart, endSec);
     if (actualEnd - actualStart < 0.05) {
@@ -345,7 +362,7 @@ export class VideoAudioExtractor {
         };
       }
 
-      return finalizeMonoChunk(monoBuffer, sourceRate, actualStart, actualEnd);
+      return finalizeMonoChunk(monoBuffer, sourceRate, actualStart, actualEnd, options);
     }
 
     if (this.fallbackBuffer) {
@@ -359,7 +376,7 @@ export class VideoAudioExtractor {
         monoBuffer,
         sourceRate,
       );
-      return finalizeMonoChunk(monoBuffer, sourceRate, actualStart, actualEnd);
+      return finalizeMonoChunk(monoBuffer, sourceRate, actualStart, actualEnd, options);
     }
 
     throw new Error('Could not initialize audio decoder for this video.');

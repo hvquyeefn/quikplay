@@ -13,7 +13,7 @@ import { hasExcessiveRepetition, stripCaptionArtifacts } from '../utils/captionT
 
 env.allowLocalModels = false;
 
-const WHISPER_MODEL_IDS: Record<WhisperModelPreset, string> = {
+const WHISPER_MODEL_IDS: Record<Exclude<WhisperModelPreset, 'mlx-large-v3'>, string> = {
   'tiny.en': 'onnx-community/whisper-tiny.en',
   'base.en': 'onnx-community/whisper-base.en',
   'small.en': 'onnx-community/whisper-small.en',
@@ -139,6 +139,10 @@ async function getAsrPipeline(
       // ignore disposal error of previous model
     }
     asrPipelinePromise = null;
+  }
+
+  if (preset === 'mlx-large-v3') {
+    throw new Error('mlx-large-v3 runs via Local MLX ASR server, not browser worker.');
   }
 
   activeAsrPreset = preset;
