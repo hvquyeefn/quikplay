@@ -144,6 +144,7 @@ class CaptionWorkerClient {
     chunkStartSec: number;
     chunkEndSec: number;
     allowSmartSplit?: boolean;
+    videoId?: string;
     audio: Float32Array;
     signal?: AbortSignal;
   }): Promise<{
@@ -160,6 +161,7 @@ class CaptionWorkerClient {
       audio: options.audio,
       chunkStartSec: options.chunkStartSec,
       chunkEndSec: options.chunkEndSec,
+      videoId: options.videoId,
       signal: options.signal,
     });
 

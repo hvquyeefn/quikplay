@@ -199,6 +199,7 @@ export async function transcribeWithMlxAsr(options: {
   audio: Float32Array;
   chunkStartSec: number;
   chunkEndSec: number;
+  videoId?: string;
   signal?: AbortSignal;
 }): Promise<{
   segments: Array<{ start: number; end: number; en: string }>;
@@ -206,20 +207,27 @@ export async function transcribeWithMlxAsr(options: {
   vocalIsolated: boolean;
 }> {
   const normalizedUrl = normalizeMlxAsrUrl(options.config.url);
-  const audioCopy = new Float32Array(options.audio);
+  const bodyBuffer =
+    options.audio.byteOffset === 0 && options.audio.byteLength === options.audio.buffer.byteLength
+      ? (options.audio.buffer as ArrayBuffer)
+      : new Float32Array(options.audio).buffer;
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/octet-stream',
+    'X-Mlx-Url': normalizedUrl,
+    'X-Sample-Rate': '16000',
+    'X-Chunk-Start': String(options.chunkStartSec),
+    'X-Chunk-End': String(options.chunkEndSec),
+    'X-Vocal-Separate': options.config.vocalSeparation ? '1' : '0',
+    'X-Language': options.config.language || 'auto',
+  };
+  if (options.videoId) {
+    headers['X-Video-Id'] = options.videoId;
+  }
   const res = await fetch('/__quikplay_mlx/transcribe', {
     method: 'POST',
     signal: options.signal,
-    headers: {
-      'Content-Type': 'application/octet-stream',
-      'X-Mlx-Url': normalizedUrl,
-      'X-Sample-Rate': '16000',
-      'X-Chunk-Start': String(options.chunkStartSec),
-      'X-Chunk-End': String(options.chunkEndSec),
-      'X-Vocal-Separate': options.config.vocalSeparation ? '1' : '0',
-      'X-Language': options.config.language || 'auto',
-    },
-    body: audioCopy.buffer,
+    headers,
+    body: bodyBuffer,
   });
 
   const data = (await res.json()) as {
