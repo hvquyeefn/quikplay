@@ -20,6 +20,7 @@ export const SYNCED_PREF_KEYS = [
   'lvp:keyboard-shortcuts',
   'lvp:caption-settings',
   'lvp:caption-queue',
+  'lvp:ollama-config',
 ] as const;
 
 interface SharedDbPayload {

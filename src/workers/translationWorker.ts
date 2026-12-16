@@ -8,6 +8,12 @@ import {
 } from '@huggingface/transformers';
 import type { CaptionModelProgress, TranslatorEngine } from '../types/captions';
 import {
+  chatWithOllama,
+  checkOllamaConnection,
+  DEFAULT_OLLAMA_CONFIG,
+  type OllamaConfig,
+} from '../services/ollamaService';
+import {
   containsForeignScript,
   hasExcessiveRepetition,
   isLikelyUntranslatedEnglish,
@@ -17,16 +23,25 @@ import {
 
 env.allowLocalModels = false;
 
-const MODEL_IDS: Record<TranslatorEngine, string> = {
+type LocalBrowserLlmEngine = 'qwen-0.5b' | 'qwen-1.5b' | 'gemma-3-1b';
+
+const MODEL_IDS: Record<Exclude<TranslatorEngine, 'ollama'>, string> = {
   'opus-mt': 'Xenova/opus-mt-en-vi',
   'nllb-600m': 'Xenova/nllb-200-distilled-600M',
   'qwen-0.5b': 'onnx-community/Qwen2.5-0.5B-Instruct',
   'qwen-1.5b': 'onnx-community/Qwen2.5-1.5B-Instruct',
+  'gemma-3-1b': 'onnx-community/gemma-3-1b-it-ONNX',
 };
+
+interface ContextPair {
+  en: string;
+  vi: string;
+}
 
 interface InitMessage {
   type: 'INIT';
   engine?: TranslatorEngine;
+  ollamaConfig?: OllamaConfig;
 }
 
 interface TranslateMessage {
@@ -34,8 +49,10 @@ interface TranslateMessage {
   jobId: number;
   generation: number;
   engine?: TranslatorEngine;
+  ollamaConfig?: OllamaConfig;
   texts: string[];
   contextBefore?: string[];
+  contextPairs?: ContextPair[];
 }
 
 interface CancelMessage {
@@ -47,7 +64,9 @@ type TranslationInboundMessage = InitMessage | TranslateMessage | CancelMessage;
 
 let currentGeneration = 0;
 let activeEngine: TranslatorEngine | null = null;
-let activeTranslatorBackend: 'webgpu' | 'wasm' = 'wasm';
+let activeTranslatorBackend: 'webgpu' | 'wasm' | 'local' = 'wasm';
+let activeOllamaConfig: OllamaConfig = DEFAULT_OLLAMA_CONFIG;
+let resolvedOllamaModel: string | null = null;
 let translationPipePromise: Promise<TranslationPipeline> | null = null;
 let llmPipePromise: Promise<TextGenerationPipeline> | null = null;
 let opusFallbackPromise: Promise<TranslationPipeline> | null = null;
@@ -210,7 +229,7 @@ async function getTranslationPipeline(engine: 'opus-mt' | 'nllb-600m'): Promise<
 }
 
 async function tryLoadLlmEngine(
-  engine: 'qwen-0.5b' | 'qwen-1.5b',
+  engine: LocalBrowserLlmEngine,
   progressCallback: (info: ProgressInfo) => void,
 ): Promise<TextGenerationPipeline> {
   const modelId = MODEL_IDS[engine];
@@ -240,7 +259,7 @@ async function tryLoadLlmEngine(
     }
   }
 
-  // Only attempt WASM q4 for qwen-0.5b (786 MB); qwen-1.5b q4 (1.79 GB) overflows WASM32 heap.
+  // Only attempt WASM q4 for <=1B models (gemma-3-1b q4 is 859 MB, qwen-0.5b q4 is 786 MB); 1.5B q4 overflows WASM32 heap.
   if (engine === 'qwen-1.5b') {
     throw new Error('Qwen2.5-1.5B requires WebGPU FP16; falling back to lighter translator.');
   }
@@ -254,12 +273,47 @@ async function tryLoadLlmEngine(
   return pipe;
 }
 
-async function loadTranslatorWithFallback(requestedEngine: TranslatorEngine): Promise<{
+async function ensureOllamaReady(config?: OllamaConfig): Promise<string> {
+  const nextConfig = config ?? activeOllamaConfig;
+  const configChanged =
+    nextConfig.url !== activeOllamaConfig.url || nextConfig.model !== activeOllamaConfig.model;
+
+  if (resolvedOllamaModel && !configChanged && activeEngine === 'ollama') {
+    return resolvedOllamaModel;
+  }
+
+  await disposeActivePipelines();
+  activeOllamaConfig = nextConfig;
+  const status = await checkOllamaConnection(nextConfig);
+  if (!status.ok || !status.resolvedModel) {
+    resolvedOllamaModel = null;
+    activeEngine = null;
+    throw new Error(
+      status.error ||
+        'Ollama local server not running. Start Ollama and pull a model (e.g. ollama pull gemma3:4b).',
+    );
+  }
+
+  resolvedOllamaModel = status.resolvedModel;
+  activeEngine = 'ollama';
+  activeTranslatorBackend = 'local';
+  return resolvedOllamaModel;
+}
+
+async function loadTranslatorWithFallback(
+  requestedEngine: TranslatorEngine,
+  ollamaConfig?: OllamaConfig,
+): Promise<{
   engine: TranslatorEngine;
 }> {
+  if (requestedEngine === 'ollama') {
+    await ensureOllamaReady(ollamaConfig);
+    return { engine: 'ollama' };
+  }
+
   const effectiveEngine = resolveRequestedEngine(requestedEngine);
-  if (effectiveEngine !== 'qwen-0.5b' && effectiveEngine !== 'qwen-1.5b') {
-    await getTranslationPipeline(effectiveEngine);
+  if (effectiveEngine !== 'qwen-0.5b' && effectiveEngine !== 'qwen-1.5b' && effectiveEngine !== 'gemma-3-1b') {
+    await getTranslationPipeline(effectiveEngine as 'opus-mt' | 'nllb-600m');
     return { engine: effectiveEngine };
   }
 
@@ -267,11 +321,11 @@ async function loadTranslatorWithFallback(requestedEngine: TranslatorEngine): Pr
     await getLlmPipeline(effectiveEngine);
     return { engine: effectiveEngine };
   } catch {
-    // Fall back from qwen-1.5b -> qwen-0.5b -> opus-mt on WebGPU/WASM session OOM (std::bad_alloc).
-    if (effectiveEngine === 'qwen-1.5b') {
+    // Fall back gracefully on WebGPU/WASM session OOM (std::bad_alloc): 1.5B/1B -> qwen-0.5b -> opus-mt.
+    if (effectiveEngine === 'qwen-1.5b' || effectiveEngine === 'gemma-3-1b') {
       try {
         await getLlmPipeline('qwen-0.5b');
-        resolvedEngineOverrides.set('qwen-1.5b', 'qwen-0.5b');
+        resolvedEngineOverrides.set(effectiveEngine, 'qwen-0.5b');
         return { engine: 'qwen-0.5b' };
       } catch {
         // Fall through to opus-mt below
@@ -283,7 +337,7 @@ async function loadTranslatorWithFallback(requestedEngine: TranslatorEngine): Pr
   }
 }
 
-async function getLlmPipeline(engine: 'qwen-0.5b' | 'qwen-1.5b'): Promise<TextGenerationPipeline> {
+async function getLlmPipeline(engine: LocalBrowserLlmEngine): Promise<TextGenerationPipeline> {
   if (llmPipePromise && activeEngine === engine) {
     return llmPipePromise;
   }
@@ -497,20 +551,65 @@ async function translateWithSentenceModel(
 }
 
 async function translateWithContextLlm(
-  engine: 'qwen-0.5b' | 'qwen-1.5b',
+  engine: LocalBrowserLlmEngine | 'ollama',
   texts: string[],
   contextBefore: string[],
+  contextPairs: ContextPair[],
+  ollamaConfig: OllamaConfig | undefined,
   generation: number,
 ): Promise<string[] | null> {
-  const generator = await getLlmPipeline(engine);
+  let runChat: (
+    messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
+    maxTokens: number,
+  ) => Promise<string>;
+
+  if (engine === 'ollama') {
+    const modelName = await ensureOllamaReady(ollamaConfig);
+    const activeCfg = ollamaConfig ?? activeOllamaConfig;
+    runChat = (messages, maxTokens) =>
+      chatWithOllama({
+        config: activeCfg,
+        model: modelName,
+        messages,
+        maxTokens,
+      });
+  } else {
+    const generator = await getLlmPipeline(engine);
+    runChat = async (messages, maxTokens) => {
+      const res = await generator(messages as Message[], {
+        max_new_tokens: maxTokens,
+        do_sample: false,
+        repetition_penalty: 1.15,
+      });
+      const first = Array.isArray(res) ? res[0] : res;
+      const generatedChat = (first as { generated_text?: Message[] | string })?.generated_text;
+      const rawContent = Array.isArray(generatedChat)
+        ? generatedChat[generatedChat.length - 1]?.content
+        : generatedChat;
+      return typeof rawContent === 'string' ? rawContent : '';
+    };
+  }
+
   if (generation < currentGeneration) {
     return null;
   }
 
-  // Batch 6 cues per prompt to minimize LLM prefill overhead while preserving numbering & token headroom.
-  const BATCH_SIZE = 6;
+  // Batch 4 cues for browser SLMs (or 6 for larger Ollama models) to keep numbering exact & prevent skipped lines.
+  const BATCH_SIZE = engine === 'ollama' ? 6 : 4;
   const output: string[] = [];
-  let rollingContext = [...contextBefore].slice(-2);
+  let rollingPairs: ContextPair[] =
+    contextPairs.length > 0
+      ? contextPairs.slice(-3)
+      : contextBefore.slice(-3).map((en) => ({ en, vi: '' }));
+
+  const SYSTEM_PROMPT =
+    'You are a professional English-to-Vietnamese movie subtitle translator.\n' +
+    'Rules:\n' +
+    '1. Translate EVERY line into natural, conversational spoken Vietnamese matching the dialogue pronouns (anh/em, tôi/bạn, ông/bà, etc.) from context.\n' +
+    '2. Output ONLY numbered Vietnamese lines matching input indices. NO English leftovers, NO Chinese/Japanese characters, NO notes, NO parentheses added, NO extra symbols.\n' +
+    'Example:\n' +
+    'Input:\n[1] Come on, we have to leave now.\n[2] Are you serious?\n' +
+    'Output:\n[1] Nhanh lên, chúng ta phải đi ngay bây giờ.\n[2] Anh nói thật đấy à?';
 
   for (let offset = 0; offset < texts.length; offset += BATCH_SIZE) {
     if (generation < currentGeneration) {
@@ -518,42 +617,30 @@ async function translateWithContextLlm(
     }
     const batch = texts.slice(offset, offset + BATCH_SIZE);
     const contextBlock =
-      rollingContext.length > 0
-        ? `Context (do NOT output):\n${rollingContext.map((c) => `- ${c}`).join('\n')}\n\n`
+      rollingPairs.length > 0
+        ? `Previous dialogue (for pronoun & tone continuity only, do NOT output):\n${rollingPairs
+            .map((p) => (p.vi ? `- "${p.en}" => "${p.vi}"` : `- "${p.en}"`))
+            .join('\n')}\n\n`
         : '';
 
     const numberedInput = batch.map((t, idx) => `[${idx + 1}] ${t}`).join('\n');
-    const messages: Message[] = [
-      {
-        role: 'system',
-        content:
-          'English-to-Vietnamese movie subtitle translator. Translate EVERY line into natural spoken Vietnamese (no English sentences, no Chinese characters, no symbols or notes). Format strictly:\n[1] <Vietnamese>',
-      },
-      {
-        role: 'user',
-        content: `${contextBlock}Translate these ${batch.length} lines to Vietnamese:\n${numberedInput}`,
-      },
-    ];
-
-    const res = await generator(messages, {
-      max_new_tokens: Math.min(560, batch.length * 88 + 48),
-      do_sample: false,
-      repetition_penalty: 1.15,
-    });
+    const assistantText = await runChat(
+      [
+        { role: 'system', content: SYSTEM_PROMPT },
+        {
+          role: 'user',
+          content: `${contextBlock}Translate these ${batch.length} lines to Vietnamese:\n${numberedInput}`,
+        },
+      ],
+      Math.min(540, batch.length * 92 + 56),
+    );
     if (generation < currentGeneration) {
       return null;
     }
 
-    const first = Array.isArray(res) ? res[0] : res;
-    const generatedChat = (first as { generated_text?: Message[] | string })?.generated_text;
-    const rawContent = Array.isArray(generatedChat)
-      ? generatedChat[generatedChat.length - 1]?.content
-      : generatedChat;
-    const assistantText = typeof rawContent === 'string' ? rawContent : '';
-
     const parsed = parseNumberedTranslations(assistantText, batch.length);
     const validated: Array<string | null> = new Array(batch.length).fill(null);
-    const missingIndices: number[] = [];
+    const retryIndices: number[] = [];
 
     for (let i = 0; i < batch.length; i++) {
       const candidate = parsed[i];
@@ -563,29 +650,62 @@ async function translateWithContextLlm(
       if (cleaned && !isLikelyUntranslatedEnglish(cleaned, batch[i])) {
         validated[i] = cleaned;
       } else {
-        missingIndices.push(i);
+        retryIndices.push(i);
       }
     }
 
-    // Fallback cleanly via OPUS-MT (+ single-cue retry) for any missed, echoed, or CJK-tainted line.
+    // Retry any rejected/skipped cue 1-by-1 with the same LLM before falling back to OPUS-MT.
+    const stillMissingIndices: number[] = [];
+    for (const idx of retryIndices) {
+      if (generation < currentGeneration) return null;
+      try {
+        const singleReply = await runChat(
+          [
+            {
+              role: 'system',
+              content:
+                'Translate this single English movie subtitle line into natural spoken Vietnamese. Output ONLY the Vietnamese translation, nothing else.',
+            },
+            {
+              role: 'user',
+              content: batch[idx],
+            },
+          ],
+          110,
+        );
+        const singleCleaned = finalizeVietnameseCandidate(singleReply, { rejectForeign: true });
+        if (singleCleaned && !isLikelyUntranslatedEnglish(singleCleaned, batch[idx])) {
+          validated[idx] = singleCleaned;
+          continue;
+        }
+      } catch {
+        // Fall through to OPUS-MT fallback below.
+      }
+      stillMissingIndices.push(idx);
+    }
+
+    // Final safety fallback via OPUS-MT only for cues that failed even 1-by-1 LLM translation.
     let fallbackTranslations: string[] = [];
-    if (missingIndices.length > 0) {
+    if (stillMissingIndices.length > 0) {
       if (generation < currentGeneration) {
         return null;
       }
       const opus = await getOpusFallback();
       fallbackTranslations = await translateLinesWithOpusRetry(
         opus,
-        missingIndices.map((idx) => batch[idx]),
+        stillMissingIndices.map((idx) => batch[idx]),
       );
     }
 
     let fbPtr = 0;
+    const batchPairs: ContextPair[] = [];
     for (let i = 0; i < batch.length; i++) {
-      output.push(validated[i] ?? fallbackTranslations[fbPtr++] ?? batch[i]);
+      const resolvedVi = validated[i] ?? fallbackTranslations[fbPtr++] ?? batch[i];
+      output.push(resolvedVi);
+      batchPairs.push({ en: batch[i], vi: resolvedVi });
     }
 
-    rollingContext = batch.slice(-3);
+    rollingPairs = [...rollingPairs, ...batchPairs].slice(-3);
   }
 
   return output;
@@ -605,7 +725,10 @@ self.addEventListener('message', (event: MessageEvent<TranslationInboundMessage>
     const requestedEngine = msg.engine ?? 'opus-mt';
     workChain = workChain.then(async () => {
       try {
-        const { engine: loadedEngine } = await loadTranslatorWithFallback(requestedEngine);
+        const { engine: loadedEngine } = await loadTranslatorWithFallback(
+          requestedEngine,
+          msg.ollamaConfig,
+        );
         self.postMessage({
           type: 'TRANSLATOR_READY',
           engine: loadedEngine,
@@ -640,13 +763,21 @@ self.addEventListener('message', (event: MessageEvent<TranslationInboundMessage>
           return;
         }
 
-        const { engine: loadedEngine } = await loadTranslatorWithFallback(requestedEngine);
+        const { engine: loadedEngine } = await loadTranslatorWithFallback(
+          requestedEngine,
+          msg.ollamaConfig,
+        );
         const translations =
-          loadedEngine === 'qwen-0.5b' || loadedEngine === 'qwen-1.5b'
+          loadedEngine === 'qwen-0.5b' ||
+          loadedEngine === 'qwen-1.5b' ||
+          loadedEngine === 'gemma-3-1b' ||
+          loadedEngine === 'ollama'
             ? await translateWithContextLlm(
                 loadedEngine,
                 msg.texts,
                 msg.contextBefore ?? [],
+                msg.contextPairs ?? [],
+                msg.ollamaConfig,
                 msg.generation,
               )
             : await translateWithSentenceModel(loadedEngine, msg.texts, msg.generation);

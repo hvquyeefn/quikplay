@@ -58,7 +58,14 @@ function isValidBeamSize(val: unknown): val is CaptionBeamSize {
 }
 
 function isValidTranslatorEngine(val: unknown): val is TranslatorEngine {
-  return val === 'opus-mt' || val === 'nllb-600m' || val === 'qwen-0.5b' || val === 'qwen-1.5b';
+  return (
+    val === 'opus-mt' ||
+    val === 'nllb-600m' ||
+    val === 'qwen-0.5b' ||
+    val === 'qwen-1.5b' ||
+    val === 'gemma-3-1b' ||
+    val === 'ollama'
+  );
 }
 
 function normalizeRestoredItems(rawItems: unknown): CaptionQueueItem[] {
@@ -142,7 +149,7 @@ export function useFolderCaptionPreloader({
   const [asrBackend, setAsrBackend] = useState<'webgpu' | 'wasm' | null>(() =>
     captionWorkerClient.getBackend(),
   );
-  const [translatorBackend, setTranslatorBackend] = useState<'webgpu' | 'wasm' | null>(() =>
+  const [translatorBackend, setTranslatorBackend] = useState<'webgpu' | 'wasm' | 'local' | null>(() =>
     captionWorkerClient.getTranslatorBackend(),
   );
   const [loadedTranslatorEngine, setLoadedTranslatorEngine] = useState<TranslatorEngine | null>(
@@ -558,10 +565,9 @@ export function useFolderCaptionPreloader({
 
               // Step C: Dispatch translation to translatorWorker WITHOUT blocking next Whisper ASR chunk!
               pendingTranslatePromise = (async () => {
-                const contextBefore = cues
-                  .filter((c) => c.end <= segStart + 0.2)
-                  .slice(-3)
-                  .map((c) => c.en);
+                const recentCues = cues.filter((c) => c.end <= segStart + 0.2).slice(-3);
+                const contextBefore = recentCues.map((c) => c.en);
+                const contextPairs = recentCues.map((c) => ({ en: c.en, vi: c.vi }));
                 const incomingCues =
                   asrResult.segments.length > 0
                     ? await captionWorkerClient.translateSegments({
@@ -570,6 +576,7 @@ export function useFolderCaptionPreloader({
                         chunkStartSec: segStart,
                         segments: asrResult.segments,
                         contextBefore,
+                        contextPairs,
                         signal: itemController.signal,
                       })
                     : [];

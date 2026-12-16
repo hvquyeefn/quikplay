@@ -8,6 +8,7 @@ import type {
 } from '../types/captions';
 import { stripCaptionArtifacts } from '../utils/captionText';
 import type { AsrSegment } from '../workers/captionWorker';
+import { loadOllamaConfig, type OllamaConfig } from './ollamaService';
 
 export type WorkerPriority = 'high' | 'low';
 
@@ -27,7 +28,7 @@ interface TranslatorOutboundMessage {
   data?: CaptionModelProgress;
   engine?: TranslatorEngine;
   requestedEngine?: TranslatorEngine;
-  backend?: 'webgpu' | 'wasm';
+  backend?: 'webgpu' | 'wasm' | 'local';
   jobId?: number;
   translations?: string[];
   error?: string;
@@ -77,6 +78,7 @@ interface QueuedTranslateTask {
   engine: TranslatorEngine;
   texts: string[];
   contextBefore?: string[];
+  contextPairs?: Array<{ en: string; vi: string }>;
   signal?: AbortSignal;
   aborted?: boolean;
   cleanupAbort?: () => void;
@@ -121,17 +123,27 @@ class CaptionWorkerClient {
   private asrReady = false;
   private translatorReady = false;
   private backend: 'webgpu' | 'wasm' | null = null;
-  private translatorBackend: 'webgpu' | 'wasm' | null = null;
+  private translatorBackend: 'webgpu' | 'wasm' | 'local' | null = null;
+  private ollamaConfig: OllamaConfig = loadOllamaConfig();
 
   private progressListeners = new Set<(progress: CaptionModelProgress | null) => void>();
   private stateListeners = new Set<
     (state: {
       modelsReady: boolean;
       backend: 'webgpu' | 'wasm' | null;
-      translatorBackend: 'webgpu' | 'wasm' | null;
+      translatorBackend: 'webgpu' | 'wasm' | 'local' | null;
       translatorEngine: TranslatorEngine | null;
     }) => void
   >();
+
+  setOllamaConfig(config: OllamaConfig): void {
+    const changed =
+      config.url !== this.ollamaConfig.url || config.model !== this.ollamaConfig.model;
+    this.ollamaConfig = { ...config };
+    if (changed && this.loadedTranslatorEngine === 'ollama') {
+      this.translatorReady = false;
+    }
+  }
   private cacheListeners = new Set<(videoId: string) => void>();
 
   private getAsrWorker(): Worker {
@@ -380,7 +392,11 @@ class CaptionWorkerClient {
         this.activeTranslatorTask = next;
         this.translatorReady = false;
         this.loadedTranslatorEngine = effectiveEngine;
-        this.getTranslatorWorker().postMessage({ type: 'INIT', engine: effectiveEngine });
+        this.getTranslatorWorker().postMessage({
+          type: 'INIT',
+          engine: effectiveEngine,
+          ollamaConfig: this.ollamaConfig,
+        });
         return;
       }
 
@@ -396,8 +412,10 @@ class CaptionWorkerClient {
         jobId,
         generation: this.translatorGeneration,
         engine: effectiveEngine,
+        ollamaConfig: this.ollamaConfig,
         texts: next.texts,
         contextBefore: next.contextBefore,
+        contextPairs: next.contextPairs,
       });
       return;
     }
@@ -421,7 +439,7 @@ class CaptionWorkerClient {
     return this.backend;
   }
 
-  getTranslatorBackend(): 'webgpu' | 'wasm' | null {
+  getTranslatorBackend(): 'webgpu' | 'wasm' | 'local' | null {
     return this.translatorBackend;
   }
 
@@ -529,6 +547,7 @@ class CaptionWorkerClient {
     chunkStartSec: number;
     segments: AsrSegment[];
     contextBefore?: string[];
+    contextPairs?: Array<{ en: string; vi: string }>;
     signal?: AbortSignal;
   }): Promise<CaptionCue[]> {
     if (options.signal?.aborted) {
@@ -548,6 +567,7 @@ class CaptionWorkerClient {
         engine,
         texts,
         contextBefore: options.contextBefore,
+        contextPairs: options.contextPairs,
         signal: options.signal,
         resolve,
         reject,
@@ -684,7 +704,7 @@ class CaptionWorkerClient {
     listener: (state: {
       modelsReady: boolean;
       backend: 'webgpu' | 'wasm' | null;
-      translatorBackend: 'webgpu' | 'wasm' | null;
+      translatorBackend: 'webgpu' | 'wasm' | 'local' | null;
       translatorEngine: TranslatorEngine | null;
     }) => void,
   ): () => void {

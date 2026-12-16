@@ -48,6 +48,7 @@ var __generator = (this && this.__generator) || function (thisArg, body) {
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import fs from 'node:fs/promises';
+import http from 'node:http';
 import path from 'node:path';
 var DB_FILE = path.resolve(process.cwd(), '.quikplay-db.json');
 function createEmptyDb() {
@@ -321,14 +322,80 @@ function attachSharedDbMiddleware(middlewares) {
         res.end();
     });
 }
+function resolveLocalOllamaBase(rawHeader) {
+    var candidate = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
+    if (candidate && candidate.trim()) {
+        try {
+            var parsed = new URL(candidate.trim());
+            if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+                (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost' || parsed.hostname === '::1')) {
+                return parsed;
+            }
+        }
+        catch (_a) {
+            // fall through to default loopback endpoint
+        }
+    }
+    return new URL('http://127.0.0.1:11434');
+}
+function attachLocalOllamaProxy(middlewares) {
+    var prefix = '/__quikplay_ollama';
+    middlewares.use(function (req, res, next) {
+        var _a;
+        var rawUrl = (_a = req.url) !== null && _a !== void 0 ? _a : '';
+        if (!rawUrl.startsWith(prefix)) {
+            next();
+            return;
+        }
+        var suffix = rawUrl.slice(prefix.length) || '/';
+        var base = resolveLocalOllamaBase(req.headers['x-ollama-url']);
+        var targetUrl = new URL(suffix, base);
+        var chunks = [];
+        req.on('data', function (chunk) { return chunks.push(chunk); });
+        req.on('end', function () {
+            var _a, _b;
+            var body = Buffer.concat(chunks);
+            var proxyReq = http.request(targetUrl, {
+                method: (_a = req.method) !== null && _a !== void 0 ? _a : 'GET',
+                headers: __assign({ 'Content-Type': (_b = req.headers['content-type']) !== null && _b !== void 0 ? _b : 'application/json' }, (body.length > 0 ? { 'Content-Length': String(body.length) } : {})),
+                timeout: 120000,
+            }, function (proxyRes) {
+                var _a;
+                res.statusCode = (_a = proxyRes.statusCode) !== null && _a !== void 0 ? _a : 502;
+                var ct = proxyRes.headers['content-type'];
+                if (ct)
+                    res.setHeader('Content-Type', ct);
+                res.setHeader('Cache-Control', 'no-store');
+                proxyRes.pipe(res);
+            });
+            proxyReq.on('timeout', function () {
+                proxyReq.destroy(new Error('Ollama request timed out'));
+            });
+            proxyReq.on('error', function (err) {
+                if (!res.headersSent) {
+                    res.statusCode = 502;
+                    res.setHeader('Content-Type', 'application/json');
+                    res.end(JSON.stringify({
+                        error: "Cannot reach local Ollama (".concat(targetUrl.origin, "): ").concat(err.message),
+                    }));
+                }
+            });
+            if (body.length > 0)
+                proxyReq.write(body);
+            proxyReq.end();
+        });
+    });
+}
 function quikplaySharedDbPlugin() {
     return {
         name: 'quikplay-shared-db',
         configureServer: function (server) {
             attachSharedDbMiddleware(server.middlewares);
+            attachLocalOllamaProxy(server.middlewares);
         },
         configurePreviewServer: function (server) {
             attachSharedDbMiddleware(server.middlewares);
+            attachLocalOllamaProxy(server.middlewares);
         },
     };
 }

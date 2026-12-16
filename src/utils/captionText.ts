@@ -1,6 +1,7 @@
 const SPECIAL_TOKENS_RE = /<\|[^|]*\|>|<\/?(?:s|unk|pad|bos|eos|im_start|im_end)[^>]*>/gi;
 const HTML_TAG_RE = /<\/?[a-zA-Z][^>]*>/g;
-const SYMBOL_CHARS_RE = /[♪♫🎵🎶♩♬♭♮♯★☆◆◇■□●○►◄▶◀※→←↑↓•·\u2500-\u27BF\uE000-\uF8FF]+/g;
+const SYMBOL_CHARS_RE =
+  /[♪♫🎵🎶♩♬♭♮♯★☆◆◇■□●○►◄▶◀※→←↑↓•·✓✔✕✖✗✘~|@#^{}\u2500-\u27BF\uE000-\uF8FF\u{1F300}-\u{1FAFF}]+/gu;
 const CONTROL_CHARS_RE = /[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\uFEFF\uFFFD]/g;
 const FOREIGN_SCRIPT_RE =
   /[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\uAC00-\uD7AF\u0400-\u04FF\u0600-\u06FF\u0E00-\u0E7F\u0370-\u03FF]/;
@@ -16,13 +17,13 @@ const EN_STOPWORD_RE =
 const SHORT_EN_FUNCTION_RE = /^(?:is|am|be|to|of|in|on|at|we|he|it|my|do|go|no|so|up|if|as|or|by|an)$/i;
 
 const TRANSLATOR_PREFIX_RE =
-  /^(?:translation|vietnamese|tiếng\s*việt|bản\s*dịch|dịch\s*nghĩa|dịch)\s*[:\-–]\s*/i;
+  /^(?:here\s+(?:is|are)\s+(?:the\s+)?(?:vietnamese\s+)?translations?|dưới\s+đây\s+là\s+(?:bản\s+)?dịch|translation|vietnamese|tiếng\s*việt|bản\s*dịch|dịch\s*nghĩa|dịch)\s*[:\-–]\s*/i;
 
 const PROMPT_LEAK_RE =
-  /^(?:previous\s+context|do\s+not\s+translate|translate\s+these\b|output\s+only\b)/i;
+  /^(?:previous\s+(?:context|dialogue)|recent\s+context|context\s*\(|do\s+not\s+(?:translate|output)|translate\s+(?:these|every|this)\b|output\s+(?:only|strictly)\b|dưới\s+đây\s+là\s+bản\s+dịch|here\s+(?:is|are)\s+(?:the\s+)?translation)/i;
 
 const PARENTHETICAL_NOTE_RE =
-  /\((?:note|ghi\s*chú|dịch\s*nghĩa|tạm\s*dịch|nghĩa\s*là|music|applause|laughter|sighs?|cheering|inaudible)[^)]*\)/gi;
+  /\((?:note|meaning|literal|tl|ghi\s*chú|dịch\s*nghĩa|tạm\s*dịch|nghĩa\s*là|tức\s*là|cười|tiếng\s*cười|thở\s*dài|tiếng\s*thở\s*dài|âm\s*nhạc|nhạc|tiếng\s*động|music|applause|laughter|sighs?|cheering|inaudible|chuckles?|groans?|crying)[^)]*\)/gi;
 
 export function containsForeignScript(text: string): boolean {
   return FOREIGN_SCRIPT_RE.test(text);
@@ -58,14 +59,16 @@ export function stripCaptionArtifacts(
     .replace(HTML_TAG_RE, ' ')
     .replace(SYMBOL_CHARS_RE, ' ')
     .replace(PARENTHETICAL_NOTE_RE, ' ')
-    .replace(/\*\*|__|`/g, '');
+    .replace(/\*\*|__|`/g, '')
+    .replace(/=?>|<-+/g, ' ');
 
   if (options.stripAllBrackets) {
     s = s.replace(/\[[^\]]*\]|\([^)]*\)/g, ' ');
   } else {
-    // Strip stray subtitle numbering prefixes like "[1] " or empty brackets.
+    // Strip stray subtitle numbering prefixes like "[1] ", stage brackets like "[music]", or empty brackets.
     s = s
       .replace(/^\s*\[\d{1,3}\]\s*/g, '')
+      .replace(/\[(?:music|laughter|applause|sighs?|tiếng\s*cười|âm\s*nhạc|nhạc)[^\]]*\]/gi, ' ')
       .replace(/\[\s*\]|\(\s*\)/g, ' ');
   }
 
@@ -76,16 +79,27 @@ export function stripCaptionArtifacts(
   s = s
     .replace(/>>+/g, ' ')
     .replace(/^\s*[-–—*•]+\s*/, '')
-    .replace(/\s*[-–—]+\s*$/, '')
+    .replace(/\s*[-–—*•]+\s*$/, '')
+    .replace(/^["'\u201C\u201D]+|["'\u201C\u201D]+$/g, (m, _offset, full) =>
+      full.startsWith('"') && full.endsWith('"') ? '' : m,
+    )
     .replace(/^"+(.+)"+$/, '$1')
     .replace(/\s+([.,!?;:])/g, '$1')
+    .replace(/,\s*([.!?])/g, '$1')
     .replace(/([.,!?]){2,}/g, (m) => (m.startsWith('.') ? '...' : m[0]))
     .replace(/\s+/g, ' ')
-    .replace(/^[.,\s]+/, '')
+    .replace(/^[.,;:!?\s]+/, '')
     .trim();
 
   if (TRANSLATOR_PREFIX_RE.test(s)) {
     s = s.replace(TRANSLATOR_PREFIX_RE, '').trim();
+  }
+
+  // Strip stray wrapping brackets or unmatched trailing quote left by model truncation.
+  if (s.startsWith('"') && !s.slice(1).includes('"')) {
+    s = s.slice(1).trim();
+  } else if (s.endsWith('"') && !s.slice(0, -1).includes('"')) {
+    s = s.slice(0, -1).trim();
   }
 
   return s;
@@ -136,8 +150,8 @@ export function isLikelyUntranslatedEnglish(candidateVi: string, sourceEn: strin
     const sharedCount = viTokens.filter((t) => t.length >= 3 && enTokenSet.has(t)).length;
     if (viTokens.length >= 3 && sharedCount >= 2) return true;
     if (enTokens.length >= 4 && sharedCount >= Math.ceil(enTokens.length * 0.4)) return true;
-  } else if (viTokens.length >= 5 && enTokens.length >= 4) {
-    // Catch half-translated lines where an English clause from sourceEn was left verbatim.
+  } else if (viTokens.length >= 4 && enTokens.length >= 3) {
+    // Catch half-translated lines where English words/clauses from sourceEn were left verbatim.
     const verbatimSourceWords = viTokens.filter(
       (t) =>
         /^[a-z]+$/.test(t) &&
@@ -146,8 +160,9 @@ export function isLikelyUntranslatedEnglish(candidateVi: string, sourceEn: strin
     ).length;
     const enMatches = cleanVi.match(new RegExp(EN_STOPWORD_RE.source, 'gi'))?.length ?? 0;
     if (
-      verbatimSourceWords >= 3 &&
-      (enMatches >= 2 || verbatimSourceWords >= Math.ceil(viTokens.length * 0.4))
+      (verbatimSourceWords >= 2 && enMatches >= 1) ||
+      verbatimSourceWords >= 3 ||
+      verbatimSourceWords >= Math.ceil(viTokens.length * 0.35)
     ) {
       return true;
     }
@@ -167,6 +182,7 @@ export function parseNumberedTranslations(
     .filter(Boolean);
 
   for (const line of lines) {
+    if (PROMPT_LEAK_RE.test(line)) continue;
     // Accept "[1] text", "[1]: text", "1. text", "1) text", "1: text", "- [1] text", "**[1]** text"
     const bracketMatch =
       /^(?:[-*•]\s*)?(?:\*\*)?\[(\d{1,3})\](?:\*\*)?\s*(?:[:.\-)]\s*)?(.+)$/.exec(line);

@@ -11,13 +11,19 @@ export type CaptionFontSize = 'sm' | 'md' | 'lg';
 
 export type CaptionBeamSize = 1 | 2 | 4;
 
-export type TranslatorEngine = 'opus-mt' | 'nllb-600m' | 'qwen-0.5b' | 'qwen-1.5b';
+export type TranslatorEngine =
+  | 'opus-mt'
+  | 'nllb-600m'
+  | 'qwen-0.5b'
+  | 'qwen-1.5b'
+  | 'gemma-3-1b'
+  | 'ollama';
 
 export const MAX_WHISPER_MODEL: WhisperModelPreset = 'large-v3-turbo';
 export const MAX_BEAM_SIZE: CaptionBeamSize = 4;
-export const MAX_TRANSLATOR_ENGINE: TranslatorEngine = 'qwen-1.5b';
+export const MAX_TRANSLATOR_ENGINE: TranslatorEngine = 'gemma-3-1b';
 
-export type CaptionQualityProfileId = 'fast' | 'balanced' | 'high' | 'max';
+export type CaptionQualityProfileId = 'fast' | 'balanced' | 'high' | 'max' | 'ollama';
 
 export interface CaptionQualityProfile {
   id: CaptionQualityProfileId;
@@ -40,26 +46,34 @@ export const CAPTION_QUALITY_PROFILES: CaptionQualityProfile[] = [
   {
     id: 'balanced',
     label: 'Balanced',
-    hint: 'distil-small.en · Beam 2x · Qwen 0.5B',
+    hint: 'distil-small.en · Beam 2x · Gemma 3 1B',
     modelPreset: 'distil-small.en',
     numBeams: 2,
-    translatorEngine: 'qwen-0.5b',
+    translatorEngine: 'gemma-3-1b',
   },
   {
     id: 'high',
     label: 'High',
-    hint: 'large-v3-turbo · Beam 2x · Qwen 1.5B',
+    hint: 'large-v3-turbo · Beam 2x · Gemma 3 1B',
     modelPreset: 'large-v3-turbo',
     numBeams: 2,
-    translatorEngine: 'qwen-1.5b',
+    translatorEngine: 'gemma-3-1b',
   },
   {
     id: 'max',
     label: 'Max',
-    hint: 'large-v3-turbo · Beam 4x · Qwen 1.5B',
+    hint: 'large-v3-turbo · Beam 4x · Gemma 3 1B',
     modelPreset: 'large-v3-turbo',
     numBeams: 4,
-    translatorEngine: 'qwen-1.5b',
+    translatorEngine: 'gemma-3-1b',
+  },
+  {
+    id: 'ollama',
+    label: 'Ollama Local',
+    hint: 'large-v3-turbo · Beam 4x · Ollama Local LLM (Chất lượng VI cao nhất)',
+    modelPreset: 'large-v3-turbo',
+    numBeams: 4,
+    translatorEngine: 'ollama',
   },
 ];
 
@@ -71,7 +85,9 @@ export const TRANSLATOR_ENGINE_OPTIONS: {
   { value: 'opus-mt', label: 'OPUS-MT', badge: 'Light' },
   { value: 'nllb-600m', label: 'NLLB-600M', badge: 'Rich vocab' },
   { value: 'qwen-0.5b', label: 'Qwen2.5 0.5B', badge: 'Context LLM' },
-  { value: 'qwen-1.5b', label: 'Qwen2.5 1.5B', badge: 'Best VI' },
+  { value: 'qwen-1.5b', label: 'Qwen2.5 1.5B', badge: 'Heavy LLM' },
+  { value: 'gemma-3-1b', label: 'Gemma 3 1B', badge: 'Best In-Browser' },
+  { value: 'ollama', label: 'Ollama Local', badge: 'Metal GPU Offline' },
 ];
 
 export function matchCaptionQualityProfile(
