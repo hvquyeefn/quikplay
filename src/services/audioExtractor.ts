@@ -127,6 +127,36 @@ function normalizeSpeechLevel(samples: Float32Array, rms: number): void {
   }
 }
 
+async function finalizeMonoChunk(
+  monoBuffer: Float32Array,
+  sourceRate: number,
+  actualStart: number,
+  actualEnd: number,
+): Promise<ExtractedAudioChunk> {
+  // Fast pre-check: if total broadband RMS is already below silence, skip OfflineAudioContext resampling.
+  if (computeRms(monoBuffer) < SILENCE_RMS_THRESHOLD * 0.6) {
+    return {
+      audio: new Float32Array(0),
+      actualStart,
+      actualEnd,
+      hasSpeechEnergy: false,
+    };
+  }
+
+  const resampled = await conditionAndResampleToWhisperRate(monoBuffer, sourceRate);
+  const rms = computeRms(resampled);
+  const hasSpeechEnergy = rms >= SILENCE_RMS_THRESHOLD;
+  if (hasSpeechEnergy) {
+    normalizeSpeechLevel(resampled, rms);
+  }
+  return {
+    audio: resampled,
+    actualStart,
+    actualEnd,
+    hasSpeechEnergy,
+  };
+}
+
 /**
  * Lazily extracts 16kHz mono audio slices from a local video File using
  * Mediabunny + WebCodecs (byte-range streaming, low RAM), with an
@@ -270,18 +300,7 @@ export class VideoAudioExtractor {
         };
       }
 
-      const resampled = await conditionAndResampleToWhisperRate(monoBuffer, sourceRate);
-      const rms = computeRms(resampled);
-      const hasSpeechEnergy = rms >= SILENCE_RMS_THRESHOLD;
-      if (hasSpeechEnergy) {
-        normalizeSpeechLevel(resampled, rms);
-      }
-      return {
-        audio: resampled,
-        actualStart,
-        actualEnd,
-        hasSpeechEnergy,
-      };
+      return finalizeMonoChunk(monoBuffer, sourceRate, actualStart, actualEnd);
     }
 
     if (this.fallbackBuffer) {
@@ -295,18 +314,7 @@ export class VideoAudioExtractor {
         monoBuffer,
         sourceRate,
       );
-      const resampled = await conditionAndResampleToWhisperRate(monoBuffer, sourceRate);
-      const rms = computeRms(resampled);
-      const hasSpeechEnergy = rms >= SILENCE_RMS_THRESHOLD;
-      if (hasSpeechEnergy) {
-        normalizeSpeechLevel(resampled, rms);
-      }
-      return {
-        audio: resampled,
-        actualStart,
-        actualEnd,
-        hasSpeechEnergy,
-      };
+      return finalizeMonoChunk(monoBuffer, sourceRate, actualStart, actualEnd);
     }
 
     throw new Error('Could not initialize audio decoder for this video.');

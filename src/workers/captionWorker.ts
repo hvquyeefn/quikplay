@@ -216,19 +216,27 @@ async function detectSpeechSpans(audio: Float32Array): Promise<SpeechSpan[]> {
     let state = new Tensor('float32', new Float32Array(2 * 1 * 128), [2, 1, 128]);
     const sr = new Tensor('int64', BigInt64Array.from([BigInt(WHISPER_SAMPLE_RATE)]), [1]);
     const frameDurationSec = VAD_FRAME_SAMPLES / WHISPER_SAMPLE_RATE;
+    const paddedTailFrame = new Float32Array(VAD_FRAME_SAMPLES);
+    const vadRunner = vadModel as unknown as (
+      inputs: Record<string, Tensor>,
+    ) => Promise<Record<string, Tensor>>;
 
     const rawActive: SpeechSpan[] = [];
     let currentStart: number | null = null;
 
     for (let offset = 0; offset < audio.length; offset += VAD_FRAME_SAMPLES) {
-      const frame = new Float32Array(VAD_FRAME_SAMPLES);
-      const slice = audio.subarray(offset, Math.min(audio.length, offset + VAD_FRAME_SAMPLES));
-      frame.set(slice);
+      const remaining = audio.length - offset;
+      let frameData: Float32Array;
+      if (remaining >= VAD_FRAME_SAMPLES) {
+        frameData = audio.subarray(offset, offset + VAD_FRAME_SAMPLES);
+      } else {
+        paddedTailFrame.fill(0);
+        paddedTailFrame.set(audio.subarray(offset, audio.length));
+        frameData = paddedTailFrame;
+      }
 
-      const input = new Tensor('float32', frame, [1, VAD_FRAME_SAMPLES]);
-      const outputs = (await (vadModel as unknown as (inputs: Record<string, Tensor>) => Promise<Record<string, Tensor>>)(
-        { input, state, sr },
-      )) as Record<string, Tensor>;
+      const input = new Tensor('float32', frameData, [1, VAD_FRAME_SAMPLES]);
+      const outputs = await vadRunner({ input, state, sr });
 
       const prob = Number(outputs.output?.data?.[0] ?? 0);
       state = outputs.stateN ?? outputs.state ?? state;
@@ -431,23 +439,58 @@ self.addEventListener('message', (event: MessageEvent<WorkerInboundMessage>) => 
             : {}),
         };
 
+        // Group adjacent spans separated by <= 3.5s silence into one masked Whisper pass
+        // so Whisper runs 1 encoder pass instead of several separate 30s-padded passes.
+        const WHISPER_BATCH_MAX_GAP_SEC = 3.5;
+        const groupedRuns: SpeechSpan[][] = [];
         for (const span of spansToTranscribe) {
-          if (msg.generation < currentGeneration) {
-            self.postMessage({ type: 'CHUNK_SKIPPED', jobId: msg.jobId });
-            return;
-          }
-
           const startSample = Math.max(0, Math.floor(span.startSec * WHISPER_SAMPLE_RATE));
           const endSample = Math.min(msg.audio.length, Math.ceil(span.endSec * WHISPER_SAMPLE_RATE));
           if (endSample - startSample < WHISPER_SAMPLE_RATE * VAD_MIN_SPEECH_SEC) {
             continue;
           }
+          const lastGroup = groupedRuns[groupedRuns.length - 1];
+          const prevSpan = lastGroup?.[lastGroup.length - 1];
+          if (prevSpan && span.startSec - prevSpan.endSec <= WHISPER_BATCH_MAX_GAP_SEC) {
+            lastGroup.push(span);
+          } else {
+            groupedRuns.push([span]);
+          }
+        }
 
-          const spanAudio = msg.audio.subarray(startSample, endSample);
+        for (const group of groupedRuns) {
+          if (msg.generation < currentGeneration) {
+            self.postMessage({ type: 'CHUNK_SKIPPED', jobId: msg.jobId });
+            return;
+          }
+
+          const groupStartSec = group[0].startSec;
+          const groupEndSec = group[group.length - 1].endSec;
+          const startSample = Math.max(0, Math.floor(groupStartSec * WHISPER_SAMPLE_RATE));
+          const endSample = Math.min(msg.audio.length, Math.ceil(groupEndSec * WHISPER_SAMPLE_RATE));
+          if (endSample - startSample < WHISPER_SAMPLE_RATE * VAD_MIN_SPEECH_SEC) {
+            continue;
+          }
+
+          let spanAudio: Float32Array;
+          if (group.length === 1) {
+            spanAudio = msg.audio.subarray(startSample, endSample);
+          } else {
+            // Copy speech spans while keeping silent gaps strictly 0.0 to prevent BGM hallucinations.
+            spanAudio = new Float32Array(endSample - startSample);
+            for (const sub of group) {
+              const s0 = Math.max(startSample, Math.floor(sub.startSec * WHISPER_SAMPLE_RATE));
+              const s1 = Math.min(endSample, Math.ceil(sub.endSec * WHISPER_SAMPLE_RATE));
+              if (s1 > s0) {
+                spanAudio.set(msg.audio.subarray(s0, s1), s0 - startSample);
+              }
+            }
+          }
+
           const asrOutput = await transcriber(spanAudio, asrGenerationOptions);
 
-          const spanAbsStart = msg.chunkStartSec + span.startSec;
-          const spanAbsEnd = Math.min(effectiveEndSec, msg.chunkStartSec + span.endSec);
+          const spanAbsStart = msg.chunkStartSec + groupStartSec;
+          const spanAbsEnd = Math.min(effectiveEndSec, msg.chunkStartSec + groupEndSec);
           if (spanAbsEnd <= spanAbsStart + 0.1) continue;
 
           const rawChunks =

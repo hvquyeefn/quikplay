@@ -272,11 +272,15 @@ async function runSentenceTranslator(
   translator: TranslationPipeline,
   inputs: string[],
   options: Record<string, unknown>,
+  numBeams = 1,
 ): Promise<Array<{ translation_text?: string }>> {
+  if (numBeams <= 1) {
+    return (await translator(inputs, options)) as Array<{ translation_text?: string }>;
+  }
   try {
     return (await translator(inputs, {
       ...options,
-      num_beams: 3,
+      num_beams: numBeams,
     })) as Array<{ translation_text?: string }>;
   } catch {
     return (await translator(inputs, options)) as Array<{ translation_text?: string }>;
@@ -293,7 +297,7 @@ async function translateLinesWithOpusRetry(
     repetition_penalty: 1.25,
     max_new_tokens: 112,
   };
-  const firstPass = await runSentenceTranslator(opus, englishLines, callOptions);
+  const firstPass = await runSentenceTranslator(opus, englishLines, callOptions, 1);
   const results = new Array<string>(englishLines.length);
   const retryIndices: number[] = [];
 
@@ -307,12 +311,12 @@ async function translateLinesWithOpusRetry(
   }
 
   if (retryIndices.length > 0) {
-    // Lowercasing noisy/all-caps short English cues often prevents MarianMT from echoing English.
+    // Lowercasing noisy/all-caps short English cues + beam 2 often prevents MarianMT from echoing English.
     const retryInputs = retryIndices.map((idx) => {
       const src = stripCaptionArtifacts(englishLines[idx], { stripForeign: true });
       return src.length > 1 ? src.charAt(0).toUpperCase() + src.slice(1).toLowerCase() : src;
     });
-    const secondPass = await runSentenceTranslator(opus, retryInputs, callOptions);
+    const secondPass = await runSentenceTranslator(opus, retryInputs, callOptions, 2);
     for (let k = 0; k < retryIndices.length; k++) {
       const targetIdx = retryIndices[k];
       const cleanedRetry = finalizeVietnameseCandidate(secondPass[k]?.translation_text ?? '');
@@ -451,10 +455,10 @@ async function translateWithContextLlm(
     return null;
   }
 
-  // Use 4 cues per prompt + generous token budget so Vietnamese UTF-8 tokens never truncate.
-  const BATCH_SIZE = 4;
+  // Batch 6 cues per prompt to minimize LLM prefill overhead while preserving numbering & token headroom.
+  const BATCH_SIZE = 6;
   const output: string[] = [];
-  let rollingContext = [...contextBefore].slice(-3);
+  let rollingContext = [...contextBefore].slice(-2);
 
   for (let offset = 0; offset < texts.length; offset += BATCH_SIZE) {
     if (generation < currentGeneration) {
@@ -463,7 +467,7 @@ async function translateWithContextLlm(
     const batch = texts.slice(offset, offset + BATCH_SIZE);
     const contextBlock =
       rollingContext.length > 0
-        ? `Previous context (for reference only, do NOT output):\n${rollingContext.map((c) => `- ${c}`).join('\n')}\n\n`
+        ? `Context (do NOT output):\n${rollingContext.map((c) => `- ${c}`).join('\n')}\n\n`
         : '';
 
     const numberedInput = batch.map((t, idx) => `[${idx + 1}] ${t}`).join('\n');
@@ -471,16 +475,16 @@ async function translateWithContextLlm(
       {
         role: 'system',
         content:
-          'You are a professional English-to-Vietnamese movie subtitle translator. Translate EVERY numbered line completely into natural spoken Vietnamese. NEVER keep full English sentences, NEVER output Chinese characters, symbols, or explanations. Output ONLY lines formatted strictly as:\n[1] <Vietnamese translation>',
+          'English-to-Vietnamese movie subtitle translator. Translate EVERY line into natural spoken Vietnamese (no English sentences, no Chinese characters, no symbols or notes). Format strictly:\n[1] <Vietnamese>',
       },
       {
         role: 'user',
-        content: `${contextBlock}Translate all ${batch.length} lines below into 100% natural Vietnamese:\n${numberedInput}`,
+        content: `${contextBlock}Translate these ${batch.length} lines to Vietnamese:\n${numberedInput}`,
       },
     ];
 
     const res = await generator(messages, {
-      max_new_tokens: Math.min(512, batch.length * 96 + 48),
+      max_new_tokens: Math.min(560, batch.length * 88 + 48),
       do_sample: false,
       repetition_penalty: 1.15,
     });
