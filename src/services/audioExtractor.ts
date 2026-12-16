@@ -61,9 +61,10 @@ function mixAudioBufferToMonoSlice(
   }
 }
 
-const HIGHPASS_CUTOFF_HZ = 85;
-const TARGET_SPEECH_RMS = 0.075;
-const MAX_NORMALIZE_GAIN = 5.0;
+const HIGHPASS_CUTOFF_HZ = 100;
+const LOWPASS_CUTOFF_HZ = 6800;
+const TARGET_SPEECH_RMS = 0.065;
+const MAX_NORMALIZE_GAIN = 2.8;
 
 async function conditionAndResampleToWhisperRate(
   monoSamples: Float32Array,
@@ -82,14 +83,29 @@ async function conditionAndResampleToWhisperRate(
   const source = offlineCtx.createBufferSource();
   source.buffer = srcBuffer;
 
-  // Remove low-frequency rumble, wind, and sub-bass hum below 85Hz before VAD/Whisper.
+  // Band-limit audio to human speech/sibilant range (100 Hz - 6800 Hz) to cut rumble and ambient hiss.
   const highPass = offlineCtx.createBiquadFilter();
   highPass.type = 'highpass';
   highPass.frequency.value = HIGHPASS_CUTOFF_HZ;
   highPass.Q.value = 0.707;
 
+  const lowPass = offlineCtx.createBiquadFilter();
+  lowPass.type = 'lowpass';
+  lowPass.frequency.value = LOWPASS_CUTOFF_HZ;
+  lowPass.Q.value = 0.707;
+
+  // Gently compress dynamic range so whispered phrases inside loud scenes stay audible for Silero VAD.
+  const compressor = offlineCtx.createDynamicsCompressor();
+  compressor.threshold.value = -32;
+  compressor.knee.value = 18;
+  compressor.ratio.value = 2.8;
+  compressor.attack.value = 0.005;
+  compressor.release.value = 0.14;
+
   source.connect(highPass);
-  highPass.connect(offlineCtx.destination);
+  highPass.connect(lowPass);
+  lowPass.connect(compressor);
+  compressor.connect(offlineCtx.destination);
   source.start(0);
 
   const rendered = await offlineCtx.startRendering();
@@ -107,12 +123,40 @@ function computeRms(samples: Float32Array): number {
 }
 
 /**
- * Gently lifts quiet speech toward TARGET_SPEECH_RMS while soft-limiting peaks
- * above 0.90 so whispered dialogue stays intelligible without clipping.
+ * Computes upper-quantile (85th percentile) 100ms frame RMS so quiet dialogue
+ * isn't ignored when measuring speech presence, without boosting pure room noise.
  */
-function normalizeSpeechLevel(samples: Float32Array, rms: number): void {
-  if (rms < SILENCE_RMS_THRESHOLD || rms >= TARGET_SPEECH_RMS) return;
-  const gain = Math.min(MAX_NORMALIZE_GAIN, TARGET_SPEECH_RMS / rms);
+function computeSpeechFrameRms(samples: Float32Array, sampleRate: number): {
+  rms85: number;
+  rms95: number;
+} {
+  const frameSize = Math.max(160, Math.round(sampleRate * 0.1));
+  if (samples.length < frameSize) {
+    const r = computeRms(samples);
+    return { rms85: r, rms95: r };
+  }
+  const frameRms: number[] = [];
+  for (let offset = 0; offset + frameSize <= samples.length; offset += frameSize) {
+    let sumSq = 0;
+    for (let i = offset; i < offset + frameSize; i++) {
+      const v = samples[i];
+      sumSq += v * v;
+    }
+    frameRms.push(Math.sqrt(sumSq / frameSize));
+  }
+  frameRms.sort((a, b) => a - b);
+  const idx85 = Math.min(frameRms.length - 1, Math.floor(frameRms.length * 0.85));
+  const idx95 = Math.min(frameRms.length - 1, Math.floor(frameRms.length * 0.95));
+  return { rms85: frameRms[idx85], rms95: frameRms[idx95] };
+}
+
+/**
+ * Applies restrained pre-VAD gain only when overall chunk speech is quiet
+ * (per-span Whisper normalization is performed later in captionWorker after VAD).
+ */
+function normalizeSpeechLevel(samples: Float32Array, speechRms: number): void {
+  if (speechRms < SILENCE_RMS_THRESHOLD || speechRms >= TARGET_SPEECH_RMS) return;
+  const gain = Math.min(MAX_NORMALIZE_GAIN, TARGET_SPEECH_RMS / speechRms);
   if (gain <= 1.05) return;
 
   for (let i = 0; i < samples.length; i++) {
@@ -133,8 +177,9 @@ async function finalizeMonoChunk(
   actualStart: number,
   actualEnd: number,
 ): Promise<ExtractedAudioChunk> {
-  // Fast pre-check: if total broadband RMS is already below silence, skip OfflineAudioContext resampling.
-  if (computeRms(monoBuffer) < SILENCE_RMS_THRESHOLD * 0.6) {
+  // Fast pre-check: if peak 100ms frame energy is below whisper silence floor, skip resampling.
+  const preCheck = computeSpeechFrameRms(monoBuffer, sourceRate);
+  if (preCheck.rms95 < SILENCE_RMS_THRESHOLD * 0.85) {
     return {
       audio: new Float32Array(0),
       actualStart,
@@ -144,10 +189,10 @@ async function finalizeMonoChunk(
   }
 
   const resampled = await conditionAndResampleToWhisperRate(monoBuffer, sourceRate);
-  const rms = computeRms(resampled);
-  const hasSpeechEnergy = rms >= SILENCE_RMS_THRESHOLD;
+  const { rms85, rms95 } = computeSpeechFrameRms(resampled, WHISPER_SAMPLE_RATE);
+  const hasSpeechEnergy = rms95 >= SILENCE_RMS_THRESHOLD * 1.15;
   if (hasSpeechEnergy) {
-    normalizeSpeechLevel(resampled, rms);
+    normalizeSpeechLevel(resampled, Math.max(rms85, rms95 * 0.7));
   }
   return {
     audio: resampled,

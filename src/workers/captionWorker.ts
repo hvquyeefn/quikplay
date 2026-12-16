@@ -24,10 +24,13 @@ const WHISPER_MODEL_IDS: Record<WhisperModelPreset, string> = {
 const VAD_MODEL_ID = 'onnx-community/silero-vad';
 const WHISPER_SAMPLE_RATE = 16000;
 const VAD_FRAME_SAMPLES = 512;
-const VAD_SPEECH_THRESHOLD = 0.38;
-const VAD_MIN_SPEECH_SEC = 0.45;
-const VAD_PAD_SEC = 0.28;
-const VAD_MERGE_GAP_SEC = 0.45;
+// Dual-threshold hysteresis: higher onset rejects ambient noise, lower release keeps whispered tails.
+const VAD_ONSET_THRESHOLD = 0.48;
+const VAD_CONTINUE_THRESHOLD = 0.23;
+const VAD_HANGOVER_FRAMES = 6; // ~192ms soft tail preservation
+const VAD_MIN_SPEECH_SEC = 0.35;
+const VAD_PAD_SEC = 0.22;
+const VAD_MERGE_GAP_SEC = 0.35;
 
 export interface AsrSegment {
   start: number;
@@ -220,6 +223,79 @@ interface SpeechSpan {
   endSec: number;
 }
 
+interface RawSpeechSpan extends SpeechSpan {
+  peakProb: number;
+  meanProb: number;
+  onsetStreak: number;
+}
+
+function estimateNoiseFloorRms(audio: Float32Array): number {
+  const frameLen = VAD_FRAME_SAMPLES;
+  if (audio.length < frameLen) return 0;
+  const rmsList: number[] = [];
+  for (let offset = 0; offset + frameLen <= audio.length; offset += frameLen * 2) {
+    let sumSq = 0;
+    for (let i = offset; i < offset + frameLen; i++) {
+      const v = audio[i];
+      sumSq += v * v;
+    }
+    const r = Math.sqrt(sumSq / frameLen);
+    if (r > 1e-6) rmsList.push(r);
+  }
+  if (rmsList.length === 0) return 0;
+  rmsList.sort((a, b) => a - b);
+  return rmsList[Math.floor(rmsList.length * 0.2)] ?? 0;
+}
+
+/**
+ * Computes fraction of energy concentrated in the 280 Hz - 3400 Hz human voice
+ * formant band using two lightweight 1-pole IIR filters at 16 kHz.
+ */
+function computeVoiceBandRatio(samples: Float32Array): number {
+  if (samples.length === 0) return 0;
+  // 1-pole coefficients at 16kHz: HP ~280Hz (alpha_hp ≈ 0.896), LP ~3400Hz (alpha_lp ≈ 0.57)
+  const hpAlpha = 0.896;
+  const lpAlpha = 0.57;
+  let prevIn = 0;
+  let prevHp = 0;
+  let prevLp = 0;
+  let totalEnergy = 0;
+  let bandEnergy = 0;
+
+  for (let i = 0; i < samples.length; i++) {
+    const x = samples[i];
+    totalEnergy += x * x;
+    const hp = hpAlpha * (prevHp + x - prevIn);
+    prevIn = x;
+    prevHp = hp;
+    const bp = prevLp + lpAlpha * (hp - prevLp);
+    prevLp = bp;
+    bandEnergy += bp * bp;
+  }
+
+  return totalEnergy > 1e-9 ? bandEnergy / totalEnergy : 0;
+}
+
+function spanMaxFrameRms(samples: Float32Array): number {
+  const step = VAD_FRAME_SAMPLES;
+  if (samples.length <= step) {
+    let sumSq = 0;
+    for (let i = 0; i < samples.length; i++) sumSq += samples[i] * samples[i];
+    return Math.sqrt(sumSq / Math.max(1, samples.length));
+  }
+  let maxRms = 0;
+  for (let offset = 0; offset + step <= samples.length; offset += step) {
+    let sumSq = 0;
+    for (let i = offset; i < offset + step; i++) {
+      const v = samples[i];
+      sumSq += v * v;
+    }
+    const r = Math.sqrt(sumSq / step);
+    if (r > maxRms) maxRms = r;
+  }
+  return maxRms;
+}
+
 async function detectSpeechSpans(audio: Float32Array): Promise<SpeechSpan[]> {
   const durationSec = audio.length / WHISPER_SAMPLE_RATE;
   if (durationSec < VAD_MIN_SPEECH_SEC) return [];
@@ -238,8 +314,32 @@ async function detectSpeechSpans(audio: Float32Array): Promise<SpeechSpan[]> {
       inputs: Record<string, Tensor>,
     ) => Promise<Record<string, Tensor>>;
 
-    const rawActive: SpeechSpan[] = [];
+    const rawActive: RawSpeechSpan[] = [];
     let currentStart: number | null = null;
+    let hangoverRemaining = 0;
+    let peakProb = 0;
+    let sumProb = 0;
+    let frameCount = 0;
+    let streak = 0;
+    let maxStreak = 0;
+
+    const closeSpan = (endSec: number) => {
+      if (currentStart === null) return;
+      rawActive.push({
+        startSec: currentStart,
+        endSec,
+        peakProb,
+        meanProb: frameCount > 0 ? sumProb / frameCount : peakProb,
+        onsetStreak: maxStreak,
+      });
+      currentStart = null;
+      hangoverRemaining = 0;
+      peakProb = 0;
+      sumProb = 0;
+      frameCount = 0;
+      streak = 0;
+      maxStreak = 0;
+    };
 
     for (let offset = 0; offset < audio.length; offset += VAD_FRAME_SAMPLES) {
       const remaining = audio.length - offset;
@@ -261,25 +361,70 @@ async function detectSpeechSpans(audio: Float32Array): Promise<SpeechSpan[]> {
       const tStart = offset / WHISPER_SAMPLE_RATE;
       const tEnd = Math.min(durationSec, tStart + frameDurationSec);
 
-      if (prob >= VAD_SPEECH_THRESHOLD) {
-        if (currentStart === null) {
+      if (prob >= VAD_ONSET_THRESHOLD) {
+        streak += 1;
+        if (streak > maxStreak) maxStreak = streak;
+      } else {
+        streak = 0;
+      }
+
+      if (currentStart === null) {
+        if (prob >= VAD_ONSET_THRESHOLD) {
           currentStart = tStart;
+          hangoverRemaining = VAD_HANGOVER_FRAMES;
+          peakProb = prob;
+          sumProb = prob;
+          frameCount = 1;
         }
-      } else if (currentStart !== null) {
-        rawActive.push({ startSec: currentStart, endSec: tStart });
-        currentStart = null;
+      } else {
+        if (prob >= VAD_CONTINUE_THRESHOLD) {
+          hangoverRemaining = VAD_HANGOVER_FRAMES;
+          if (prob > peakProb) peakProb = prob;
+          sumProb += prob;
+          frameCount += 1;
+        } else if (hangoverRemaining > 0) {
+          hangoverRemaining -= 1;
+          sumProb += prob;
+          frameCount += 1;
+        } else {
+          closeSpan(tStart);
+        }
       }
 
       if (offset + VAD_FRAME_SAMPLES >= audio.length && currentStart !== null) {
-        rawActive.push({ startSec: currentStart, endSec: tEnd });
-        currentStart = null;
+        closeSpan(tEnd);
       }
     }
 
     if (rawActive.length === 0) return [];
 
+    // Filter out isolated environmental clicks/noise that weakly triggered VAD without sustained voice formants.
+    const noiseFloor = estimateNoiseFloorRms(audio);
+    const verifiedSpans = rawActive.filter((span) => {
+      if (span.onsetStreak < 2 && span.peakProb < 0.6) {
+        return false;
+      }
+      if (span.peakProb >= 0.62 && span.meanProb >= 0.34) {
+        return true;
+      }
+      const s0 = Math.max(0, Math.floor(span.startSec * WHISPER_SAMPLE_RATE));
+      const s1 = Math.min(audio.length, Math.ceil(span.endSec * WHISPER_SAMPLE_RATE));
+      const slice = audio.subarray(s0, s1);
+      const maxRms = spanMaxFrameRms(slice);
+      const voiceRatio = computeVoiceBandRatio(slice);
+      if (noiseFloor > 0 && maxRms < noiseFloor * 1.45 && span.peakProb < 0.58) {
+        return false;
+      }
+      if (voiceRatio < 0.22 && span.peakProb < 0.6) {
+        return false;
+      }
+      return true;
+    });
+
+    if (verifiedSpans.length === 0) return [];
+
     const merged: SpeechSpan[] = [];
-    for (const span of rawActive) {
+    for (const span of verifiedSpans) {
       const paddedStart = Math.max(0, span.startSec - VAD_PAD_SEC);
       const paddedEnd = Math.min(durationSec, span.endSec + VAD_PAD_SEC);
       const prev = merged[merged.length - 1];
@@ -296,6 +441,40 @@ async function detectSpeechSpans(audio: Float32Array): Promise<SpeechSpan[]> {
   }
 }
 
+function normalizeWhisperSpanSlice(
+  src: Float32Array,
+  dest: Float32Array,
+  destOffset: number,
+): void {
+  if (src.length === 0) return;
+  let sumSq = 0;
+  for (let i = 0; i < src.length; i++) {
+    const v = src[i];
+    sumSq += v * v;
+  }
+  const rms = Math.sqrt(sumSq / src.length);
+  const targetSpanRms = 0.085;
+  const maxSpanGain = 4.2;
+  const gain =
+    rms > 0.0008 && rms < targetSpanRms ? Math.min(maxSpanGain, targetSpanRms / rms) : 1;
+
+  if (gain <= 1.05) {
+    dest.set(src, destOffset);
+    return;
+  }
+
+  for (let i = 0; i < src.length; i++) {
+    const scaled = src[i] * gain;
+    const abs = Math.abs(scaled);
+    if (abs <= 0.9) {
+      dest[destOffset + i] = scaled;
+    } else {
+      const sign = scaled < 0 ? -1 : 1;
+      dest[destOffset + i] = sign * (0.9 + 0.08 * Math.tanh((abs - 0.9) / 0.08));
+    }
+  }
+}
+
 const HALLUCINATION_PATTERNS = [
   /^\[.*\]$/,
   /^\(.*\)$/,
@@ -305,7 +484,8 @@ const HALLUCINATION_PATTERNS = [
   /\bamara\.org\b/i,
   /^you[.!]*$/i,
   /^(?:bye(?:\s+bye)?|see you(?: next time)?)[.!]*$/i,
-  /^(?:ah+|oh+|uh+|um+|hm+|mm+|mhm+)[.!?]*$/i,
+  /^(?:ah+|oh+|uh+|um+|hm+|mm+|mhm+|huh|shh+|ugh)[.!?]*$/i,
+  /^(?:music|applause|laughter|sighs?|sighing|coughing|breathing|footsteps|inaudible|silence)[.!?]*$/i,
   /^(?:to|a|an|the|and|or|in|on|of|is|it)[.!?]*$/i,
   /^[.\s,!?♪♫-]+$/,
 ];
@@ -491,18 +671,13 @@ self.addEventListener('message', (event: MessageEvent<WorkerInboundMessage>) => 
             continue;
           }
 
-          let spanAudio: Float32Array;
-          if (group.length === 1) {
-            spanAudio = msg.audio.subarray(startSample, endSample);
-          } else {
-            // Copy speech spans while keeping silent gaps strictly 0.0 to prevent BGM hallucinations.
-            spanAudio = new Float32Array(endSample - startSample);
-            for (const sub of group) {
-              const s0 = Math.max(startSample, Math.floor(sub.startSec * WHISPER_SAMPLE_RATE));
-              const s1 = Math.min(endSample, Math.ceil(sub.endSec * WHISPER_SAMPLE_RATE));
-              if (s1 > s0) {
-                spanAudio.set(msg.audio.subarray(s0, s1), s0 - startSample);
-              }
+          // Copy & independently normalize each speech span while keeping inter-span gaps strictly 0.0.
+          const spanAudio = new Float32Array(endSample - startSample);
+          for (const sub of group) {
+            const s0 = Math.max(startSample, Math.floor(sub.startSec * WHISPER_SAMPLE_RATE));
+            const s1 = Math.min(endSample, Math.ceil(sub.endSec * WHISPER_SAMPLE_RATE));
+            if (s1 > s0) {
+              normalizeWhisperSpanSlice(msg.audio.subarray(s0, s1), spanAudio, s0 - startSample);
             }
           }
 
