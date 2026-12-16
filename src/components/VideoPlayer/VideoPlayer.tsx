@@ -737,6 +737,20 @@ export function VideoPlayer({
                   onSelectCaptionTrack={(trackId) => {
                     void captions.selectTrack(trackId);
                   }}
+                  onResetCaptionTrack={(track) => {
+                    if (onResetAndQueueVideoSubtitles) {
+                      onResetAndQueueVideoSubtitles(video, {
+                        trackId: track.trackId,
+                        quality: {
+                          modelPreset: track.modelPreset,
+                          numBeams: track.numBeams ?? 4,
+                          translatorEngine: track.translatorEngine ?? 'qwen-1.5b',
+                        },
+                      });
+                    } else {
+                      void captions.deleteTrack(track.trackId);
+                    }
+                  }}
                   onDeleteCaptionTrack={(trackId) => {
                     const remainingAfterDelete = captions.tracks.length <= 1;
                     if (remainingAfterDelete) {
@@ -749,35 +763,6 @@ export function VideoPlayer({
                   }}
                   onRetranslateCaptions={() => {
                     void captions.retranslateVideoCaptions();
-                  }}
-                  onResetCaptions={() => {
-                    const activeTrack = captions.tracks.find(
-                      (t) => t.trackId === captions.activeTrackId,
-                    );
-                    if (onResetAndQueueVideoSubtitles) {
-                      onResetAndQueueVideoSubtitles(
-                        video,
-                        activeTrack
-                          ? {
-                              trackId: activeTrack.trackId,
-                              quality: {
-                                modelPreset: activeTrack.modelPreset,
-                                numBeams: activeTrack.numBeams ?? 4,
-                                translatorEngine: activeTrack.translatorEngine ?? 'qwen-1.5b',
-                              },
-                            }
-                          : undefined,
-                      );
-                    } else {
-                      void captions.deleteTrack();
-                    }
-                  }}
-                  onDeleteCaptions={() => {
-                    onRemoveFromSubQueue?.(video.id);
-                    void captions.deleteVideoCaptions();
-                    if (captionSettings.enabled) {
-                      onUpdateCaptionSettings({ enabled: false });
-                    }
                   }}
                   onExportCaptionsSrt={captions.exportSrt}
                 />

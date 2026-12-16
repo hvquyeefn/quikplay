@@ -59,9 +59,6 @@ export function VideoCard({
   const isPreloadingCaptions = queueEntry?.status === 'processing';
   const isQueued = queueEntry?.status === 'waiting';
   const preloadingPct = queueEntry?.progressPct ?? 0;
-  const hasCachedCaptions = Boolean(
-    captionSummary && (captionSummary.cuesCount > 0 || captionSummary.processedSeconds > 0),
-  );
   const [menuOpen, setMenuOpen] = useState(false);
   const [showQualityPicker, setShowQualityPicker] = useState(false);
   const menuContainerRef = useRef<HTMLDivElement>(null);
@@ -549,69 +546,43 @@ export function VideoCard({
                               {track.cuesCount}L{track.completed ? ' ✓' : ''}
                             </span>
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onDeleteCaptions(video.id, track.trackId);
-                            }}
-                            title={`Delete ${track.label}`}
-                            aria-label={`Delete ${track.label} subtitle`}
-                            className="shrink-0 rounded px-1 text-[10px] text-neutral-500 transition hover:bg-red-500/20 hover:text-red-300"
-                          >
-                            ✕
-                          </button>
+                          <div className="flex shrink-0 items-center gap-0.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setMenuOpen(false);
+                                onResetCaptions(video, {
+                                  trackId: track.trackId,
+                                  quality: {
+                                    modelPreset: track.modelPreset,
+                                    numBeams: track.numBeams,
+                                    translatorEngine: track.translatorEngine,
+                                  },
+                                });
+                              }}
+                              title={`Reset ${track.label}`}
+                              aria-label={`Reset ${track.label} subtitle`}
+                              className="rounded px-1 text-[10px] text-neutral-400 transition hover:bg-amber-500/20 hover:text-amber-200"
+                            >
+                              ↺
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onDeleteCaptions(video.id, track.trackId);
+                              }}
+                              title={`Delete ${track.label}`}
+                              aria-label={`Delete ${track.label} subtitle`}
+                              className="rounded px-1 text-[10px] text-neutral-500 transition hover:bg-red-500/20 hover:text-red-300"
+                            >
+                              ✕
+                            </button>
+                          </div>
                         </div>
                       );
                     })}
                   </div>
                 </div>
-              )}
-
-              {hasCachedCaptions && (
-                <>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      const active =
-                        captionSummary?.tracks.find(
-                          (t) => t.trackId === captionSummary.activeTrackId,
-                        ) ?? captionSummary?.tracks[0];
-                      onResetCaptions(
-                        video,
-                        active
-                          ? {
-                              trackId: active.trackId,
-                              quality: {
-                                modelPreset: active.modelPreset,
-                                numBeams: active.numBeams,
-                                translatorEngine: active.translatorEngine,
-                              },
-                            }
-                          : undefined,
-                      );
-                    }}
-                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-amber-200 transition hover:bg-base-800"
-                  >
-                    <span aria-hidden="true">↺</span>
-                    <span>Reset active sub</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      onDeleteCaptions(video.id);
-                    }}
-                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-red-300 transition hover:bg-red-500/10"
-                  >
-                    <span aria-hidden="true">✕</span>
-                    <span>
-                      {(captionSummary?.tracks.length ?? 0) > 1 ? 'Delete all subs' : 'Delete sub'}
-                    </span>
-                  </button>
-                </>
               )}
 
               {(progressPct > 0 || video.progress?.completed) && (

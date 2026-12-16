@@ -68,10 +68,9 @@ interface VideoControlsProps {
   onUpdateCaptionSettings: (patch: Partial<CaptionSettings>) => void;
   onQueueVideoSubtitles: (quality?: CaptionGenerationConfig) => void;
   onSelectCaptionTrack?: (trackId: string) => void;
+  onResetCaptionTrack?: (track: CaptionTrack) => void;
   onDeleteCaptionTrack?: (trackId: string) => void;
   onRetranslateCaptions: () => void;
-  onResetCaptions: () => void;
-  onDeleteCaptions: () => void;
   onExportCaptionsSrt: () => void;
 }
 
@@ -123,10 +122,9 @@ export function VideoControls({
   onUpdateCaptionSettings,
   onQueueVideoSubtitles,
   onSelectCaptionTrack,
+  onResetCaptionTrack,
   onDeleteCaptionTrack,
   onRetranslateCaptions,
-  onResetCaptions,
-  onDeleteCaptions,
   onExportCaptionsSrt,
 }: VideoControlsProps) {
   const [optionsOpen, setOptionsOpen] = useState(false);
@@ -786,17 +784,30 @@ export function VideoControls({
                                   {trackComplete ? ' ✓' : ' (partial)'}
                                 </span>
                               </button>
-                              {onDeleteCaptionTrack && (
-                                <button
-                                  type="button"
-                                  onClick={() => onDeleteCaptionTrack(track.trackId)}
-                                  title={`Delete ${getCaptionTrackLabel(track)}`}
-                                  aria-label={`Delete ${getCaptionTrackLabel(track)}`}
-                                  className="shrink-0 rounded px-1 py-0.5 text-[10px] text-neutral-500 transition hover:bg-red-500/20 hover:text-red-300"
-                                >
-                                  ✕
-                                </button>
-                              )}
+                              <div className="flex shrink-0 items-center gap-0.5">
+                                {onResetCaptionTrack && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onResetCaptionTrack(track)}
+                                    title={`Reset & regenerate ${getCaptionTrackLabel(track)}`}
+                                    aria-label={`Reset ${getCaptionTrackLabel(track)}`}
+                                    className="rounded px-1 py-0.5 text-[10px] text-neutral-400 transition hover:bg-amber-500/20 hover:text-amber-200"
+                                  >
+                                    ↺
+                                  </button>
+                                )}
+                                {onDeleteCaptionTrack && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onDeleteCaptionTrack(track.trackId)}
+                                    title={`Delete ${getCaptionTrackLabel(track)}`}
+                                    aria-label={`Delete ${getCaptionTrackLabel(track)}`}
+                                    className="rounded px-1 py-0.5 text-[10px] text-neutral-500 transition hover:bg-red-500/20 hover:text-red-300"
+                                  >
+                                    ✕
+                                  </button>
+                                )}
+                              </div>
                             </div>
                           );
                         })}
@@ -1022,24 +1033,6 @@ export function VideoControls({
                         className="rounded-md border border-base-700 px-2 py-0.5 text-neutral-200 transition hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-40"
                       >
                         .SRT
-                      </button>
-                      <button
-                        type="button"
-                        disabled={captionCuesCount === 0 && captionProcessedSeconds === 0}
-                        onClick={onResetCaptions}
-                        title="Delete cached sub and regenerate from scratch"
-                        className="rounded-md border border-base-700 px-2 py-0.5 text-amber-200 transition hover:bg-amber-500/20 disabled:cursor-not-allowed disabled:opacity-40"
-                      >
-                        Reset
-                      </button>
-                      <button
-                        type="button"
-                        disabled={captionCuesCount === 0 && captionProcessedSeconds === 0}
-                        onClick={onDeleteCaptions}
-                        title="Delete current subtitle and turn off Subtitles"
-                        className="rounded-md border border-base-700 px-2 py-0.5 text-red-300 transition hover:bg-red-500/20 disabled:cursor-not-allowed disabled:opacity-40"
-                      >
-                        Delete
                       </button>
                     </div>
                   </div>
