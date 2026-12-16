@@ -130,13 +130,41 @@ export interface CaptionWindow {
   end: number;
 }
 
-export interface CaptionRecord {
-  videoId: string;
+export interface CaptionTrack {
+  trackId: string;
   modelPreset: WhisperModelPreset;
+  numBeams?: CaptionBeamSize;
+  translatorEngine?: TranslatorEngine;
   cues: CaptionCue[];
   processedWindows: CaptionWindow[];
   duration?: number;
   completed?: boolean;
+  updatedAt: number;
+}
+
+export interface CaptionRecord {
+  videoId: string;
+  modelPreset: WhisperModelPreset;
+  numBeams?: CaptionBeamSize;
+  translatorEngine?: TranslatorEngine;
+  cues: CaptionCue[];
+  processedWindows: CaptionWindow[];
+  duration?: number;
+  completed?: boolean;
+  updatedAt: number;
+  activeTrackId?: string;
+  tracks?: Record<string, CaptionTrack>;
+}
+
+export interface VideoCaptionTrackSummary {
+  trackId: string;
+  label: string;
+  modelPreset: WhisperModelPreset;
+  numBeams: CaptionBeamSize;
+  translatorEngine: TranslatorEngine;
+  cuesCount: number;
+  processedSeconds: number;
+  completed: boolean;
   updatedAt: number;
 }
 
@@ -149,6 +177,8 @@ export interface VideoCaptionSummary {
   recordCompleted?: boolean;
   modelPreset?: WhisperModelPreset;
   isTargetPreset?: boolean;
+  activeTrackId?: string;
+  tracks: VideoCaptionTrackSummary[];
 }
 
 export type CaptionQueueItemStatus = 'waiting' | 'processing' | 'done' | 'error';

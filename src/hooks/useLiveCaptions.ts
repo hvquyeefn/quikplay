@@ -2,11 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { captionWorkerClient } from '../services/captionWorkerClient';
 import { captionStore } from '../services/indexedDb';
 import {
+  MAX_BEAM_SIZE,
   MAX_TRANSLATOR_ENGINE,
   type CaptionCue,
   type CaptionEngineStatus,
   type CaptionModelProgress,
   type CaptionSettings,
+  type CaptionTrack,
   type CaptionWindow,
   type WhisperModelPreset,
 } from '../types/captions';
@@ -17,6 +19,14 @@ import {
   findActiveCue,
   isRangeCovered,
 } from '../utils/captions';
+import {
+  getCaptionTrackId,
+  getSortedCaptionTracks,
+  removeTrackFromRecord,
+  resolveActiveCaptionTrack,
+  selectActiveTrackInRecord,
+  upsertTrackIntoRecord,
+} from '../utils/captionTracks';
 
 interface UseLiveCaptionsOptions {
   video: LibraryVideo | null;
@@ -34,6 +44,8 @@ export function useLiveCaptions({
   const [cues, setCues] = useState<CaptionCue[]>([]);
   const [processedWindows, setProcessedWindows] = useState<CaptionWindow[]>([]);
   const [cachedModelPreset, setCachedModelPreset] = useState<WhisperModelPreset | null>(null);
+  const [tracks, setTracks] = useState<CaptionTrack[]>([]);
+  const [activeTrackId, setActiveTrackId] = useState<string | null>(null);
   const [status, setStatus] = useState<CaptionEngineStatus>('idle');
   const [backend, setBackend] = useState<'webgpu' | 'wasm' | null>(() =>
     captionWorkerClient.getBackend(),
@@ -51,6 +63,10 @@ export function useLiveCaptions({
   windowsRef.current = processedWindows;
   const cachedPresetRef = useRef<WhisperModelPreset | null>(cachedModelPreset);
   cachedPresetRef.current = cachedModelPreset;
+  const tracksRef = useRef<CaptionTrack[]>(tracks);
+  tracksRef.current = tracks;
+  const activeTrackIdRef = useRef<string | null>(activeTrackId);
+  activeTrackIdRef.current = activeTrackId;
   const durationRef = useRef(duration);
   durationRef.current = duration;
   const settingsRef = useRef(settings);
@@ -64,39 +80,52 @@ export function useLiveCaptions({
   const retranslateGenRef = useRef(0);
   const ignoreNextSelfCacheEventRef = useRef(false);
 
-  const loadCacheForVideo = useCallback(async (targetVideo: LibraryVideo) => {
-    try {
-      const record = await captionStore.get(targetVideo.id);
-      if (videoRef.current?.id !== targetVideo.id) {
-        return;
-      }
-      if (record) {
-        cuesRef.current = record.cues;
-        windowsRef.current = record.processedWindows;
-        cachedPresetRef.current = record.modelPreset;
-        setCues(record.cues);
-        setProcessedWindows(record.processedWindows);
-        setCachedModelPreset(record.modelPreset);
-        setStatus(record.cues.length > 0 ? 'ready' : 'idle');
-      } else {
-        cuesRef.current = [];
-        windowsRef.current = [];
-        cachedPresetRef.current = null;
-        setCues([]);
-        setProcessedWindows([]);
-        setCachedModelPreset(null);
-        setStatus('idle');
-      }
-    } catch {
+  const applyLoadedTrack = useCallback((allTracks: CaptionTrack[], active: CaptionTrack | undefined) => {
+    tracksRef.current = allTracks;
+    setTracks(allTracks);
+    if (active) {
+      activeTrackIdRef.current = active.trackId;
+      cuesRef.current = active.cues;
+      windowsRef.current = active.processedWindows;
+      cachedPresetRef.current = active.modelPreset;
+      setActiveTrackId(active.trackId);
+      setCues(active.cues);
+      setProcessedWindows(active.processedWindows);
+      setCachedModelPreset(active.modelPreset);
+      setStatus(active.cues.length > 0 ? 'ready' : 'idle');
+    } else {
+      activeTrackIdRef.current = null;
       cuesRef.current = [];
       windowsRef.current = [];
       cachedPresetRef.current = null;
+      setActiveTrackId(null);
       setCues([]);
       setProcessedWindows([]);
       setCachedModelPreset(null);
       setStatus('idle');
     }
   }, []);
+
+  const loadCacheForVideo = useCallback(
+    async (targetVideo: LibraryVideo) => {
+      try {
+        const record = await captionStore.get(targetVideo.id);
+        if (videoRef.current?.id !== targetVideo.id) {
+          return;
+        }
+        if (record) {
+          const allTracks = getSortedCaptionTracks(record);
+          const active = resolveActiveCaptionTrack(record, settingsRef.current);
+          applyLoadedTrack(allTracks, active);
+        } else {
+          applyLoadedTrack([], undefined);
+        }
+      } catch {
+        applyLoadedTrack([], undefined);
+      }
+    },
+    [applyLoadedTrack],
+  );
 
   useEffect(() => {
     retranslateGenRef.current += 1;
@@ -108,18 +137,12 @@ export function useLiveCaptions({
     setError(null);
 
     if (!video) {
-      cuesRef.current = [];
-      windowsRef.current = [];
-      cachedPresetRef.current = null;
-      setCues([]);
-      setProcessedWindows([]);
-      setCachedModelPreset(null);
-      setStatus('idle');
+      applyLoadedTrack([], undefined);
       return;
     }
 
     void loadCacheForVideo(video);
-  }, [video?.id, loadCacheForVideo]);
+  }, [video?.id, loadCacheForVideo, applyLoadedTrack]);
 
   // Pick up subtitle updates written by Sub Queue or card actions.
   useEffect(() => {
@@ -160,33 +183,94 @@ export function useLiveCaptions({
     };
   }, []);
 
-  const persistCaptions = useCallback(
-    (
+  const persistTrackCaptions = useCallback(
+    async (
       videoId: string,
-      modelPreset: CaptionSettings['modelPreset'],
+      trackConfig: {
+        trackId: string;
+        modelPreset: CaptionSettings['modelPreset'];
+        numBeams: CaptionSettings['numBeams'];
+        translatorEngine: CaptionSettings['translatorEngine'];
+      },
       nextCues: CaptionCue[],
       nextWindows: CaptionWindow[],
       knownDuration: number,
     ) => {
       const completed =
         knownDuration > 0 && isRangeCovered(nextWindows, 0, Math.max(0, knownDuration - 0.5));
-      void captionStore
-        .put({
-          videoId,
-          modelPreset,
-          cues: nextCues,
-          processedWindows: nextWindows,
-          duration: knownDuration > 0 ? knownDuration : undefined,
-          completed,
-          updatedAt: Date.now(),
-        })
-        .then(() => {
-          ignoreNextSelfCacheEventRef.current = true;
-          captionWorkerClient.emitCacheUpdated(videoId);
-        })
-        .catch(() => {});
+      const existing = await captionStore.get(videoId).catch(() => undefined);
+      const nextTrack: CaptionTrack = {
+        trackId: trackConfig.trackId,
+        modelPreset: trackConfig.modelPreset,
+        numBeams: trackConfig.numBeams ?? MAX_BEAM_SIZE,
+        translatorEngine: trackConfig.translatorEngine ?? MAX_TRANSLATOR_ENGINE,
+        cues: nextCues,
+        processedWindows: nextWindows,
+        duration: knownDuration > 0 ? knownDuration : existing?.duration,
+        completed,
+        updatedAt: Date.now(),
+      };
+      const updated = upsertTrackIntoRecord(existing, videoId, nextTrack, { setActive: true });
+      await captionStore.put(updated).catch(() => {});
+      tracksRef.current = getSortedCaptionTracks(updated);
+      setTracks(tracksRef.current);
+      ignoreNextSelfCacheEventRef.current = true;
+      captionWorkerClient.emitCacheUpdated(videoId);
     },
     [],
+  );
+
+  const selectTrack = useCallback(
+    async (trackId: string) => {
+      const curVideo = videoRef.current;
+      if (!curVideo) return;
+      const picked = tracksRef.current.find((t) => t.trackId === trackId);
+      if (picked) {
+        applyLoadedTrack(tracksRef.current, picked);
+      }
+      const existing = await captionStore.get(curVideo.id).catch(() => undefined);
+      if (!existing) return;
+      const updated = selectActiveTrackInRecord(existing, trackId);
+      if (!updated) return;
+      await captionStore.put(updated).catch(() => {});
+      ignoreNextSelfCacheEventRef.current = true;
+      captionWorkerClient.emitCacheUpdated(curVideo.id);
+    },
+    [applyLoadedTrack],
+  );
+
+  const deleteTrack = useCallback(
+    async (trackId?: string) => {
+      const curVideo = videoRef.current;
+      if (!curVideo) return;
+      const targetTrackId = trackId ?? activeTrackIdRef.current;
+      if (!targetTrackId) return;
+
+      if (targetTrackId === activeTrackIdRef.current) {
+        retranslateGenRef.current += 1;
+        retranslateAbortRef.current?.abort();
+        isRetranslatingRef.current = false;
+        setIsRetranslating(false);
+        setRetranslateProgress(null);
+      }
+
+      const existing = await captionStore.get(curVideo.id).catch(() => undefined);
+      if (!existing) return;
+
+      const updated = removeTrackFromRecord(existing, targetTrackId);
+      if (updated) {
+        await captionStore.put(updated).catch(() => {});
+        const nextTracks = getSortedCaptionTracks(updated);
+        const nextActive = resolveActiveCaptionTrack(updated, settingsRef.current);
+        applyLoadedTrack(nextTracks, nextActive);
+      } else {
+        applyLoadedTrack([], undefined);
+        await captionStore.delete(curVideo.id).catch(() => {});
+      }
+      ignoreNextSelfCacheEventRef.current = true;
+      captionWorkerClient.emitCacheUpdated(curVideo.id);
+    },
+    [applyLoadedTrack],
   );
 
   const deleteVideoCaptions = useCallback(async () => {
@@ -196,18 +280,12 @@ export function useLiveCaptions({
     isRetranslatingRef.current = false;
     setIsRetranslating(false);
     setRetranslateProgress(null);
-    cuesRef.current = [];
-    windowsRef.current = [];
-    cachedPresetRef.current = null;
-    setCues([]);
-    setProcessedWindows([]);
-    setCachedModelPreset(null);
+    applyLoadedTrack([], undefined);
     setError(null);
-    setStatus('idle');
     await captionStore.delete(video.id).catch(() => {});
     ignoreNextSelfCacheEventRef.current = true;
     captionWorkerClient.emitCacheUpdated(video.id);
-  }, [video]);
+  }, [video, applyLoadedTrack]);
 
   const retranslateVideoCaptions = useCallback(async () => {
     const curVideo = videoRef.current;
@@ -224,8 +302,20 @@ export function useLiveCaptions({
     setIsRetranslating(true);
     setRetranslateProgress(null);
 
-    const recordPreset = cachedPresetRef.current ?? settingsRef.current.modelPreset;
-    const activeTranslator = settingsRef.current.translatorEngine ?? MAX_TRANSLATOR_ENGINE;
+    const activeTrack = tracksRef.current.find((t) => t.trackId === activeTrackIdRef.current);
+    const recordPreset = activeTrack?.modelPreset ?? cachedPresetRef.current ?? settingsRef.current.modelPreset;
+    const recordBeams = activeTrack?.numBeams ?? settingsRef.current.numBeams ?? MAX_BEAM_SIZE;
+    const activeTranslator =
+      settingsRef.current.translatorEngine ??
+      activeTrack?.translatorEngine ??
+      MAX_TRANSLATOR_ENGINE;
+    const targetTrackId =
+      activeTrack?.trackId ??
+      getCaptionTrackId({
+        modelPreset: recordPreset,
+        numBeams: recordBeams,
+        translatorEngine: activeTrack?.translatorEngine ?? activeTranslator,
+      });
 
     try {
       const BATCH_SIZE = 12;
@@ -260,9 +350,14 @@ export function useLiveCaptions({
         setCues([...updatedCues]);
       }
 
-      persistCaptions(
+      await persistTrackCaptions(
         curVideo.id,
-        recordPreset,
+        {
+          trackId: targetTrackId,
+          modelPreset: recordPreset,
+          numBeams: recordBeams,
+          translatorEngine: activeTrack?.translatorEngine ?? activeTranslator,
+        },
         updatedCues,
         windowsRef.current,
         durationRef.current,
@@ -281,7 +376,7 @@ export function useLiveCaptions({
       setIsRetranslating(false);
       setRetranslateProgress(null);
     }
-  }, [persistCaptions]);
+  }, [persistTrackCaptions]);
 
   const activeCue = useMemo(() => {
     if (!settings.enabled) return null;
@@ -306,6 +401,8 @@ export function useLiveCaptions({
   return {
     cues,
     activeCue,
+    tracks,
+    activeTrackId,
     cachedModelPreset,
     status,
     backend,
@@ -315,6 +412,8 @@ export function useLiveCaptions({
     retranslateProgress,
     processedSeconds,
     isCompleted,
+    selectTrack,
+    deleteTrack,
     deleteVideoCaptions,
     retranslateVideoCaptions,
     exportSrt,
