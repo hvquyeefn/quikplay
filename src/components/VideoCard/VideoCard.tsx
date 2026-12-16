@@ -319,34 +319,23 @@ export function VideoCard({
               <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
                 Queue #{queueEntry?.position}
               </span>
-            ) : captionSummary && captionSummary.tracks.length > 0 ? (
+            ) : captionSummary &&
+              (captionSummary.tracks.length > 0 ||
+                captionSummary.cuesCount > 0 ||
+                captionSummary.processedSeconds > 0) ? (
               <span
-                title={captionSummary.tracks
-                  .map(
-                    (t) =>
-                      `${t.label}: ${t.cuesCount} lines (${t.completed ? 'Complete' : formatTime(t.processedSeconds)})`,
-                  )
-                  .join('\n')}
+                title={
+                  captionSummary.recordCompleted
+                    ? 'Subtitles available'
+                    : 'Partial subtitles cached'
+                }
                 className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
                   captionSummary.recordCompleted
                     ? 'bg-emerald-500/15 text-emerald-300'
                     : 'bg-white/10 text-neutral-300'
                 }`}
               >
-                {captionSummary.tracks.length > 1
-                  ? `VI · ${captionSummary.tracks.length} subs${captionSummary.recordCompleted ? ' ✓' : ''}`
-                  : `VI (${getCaptionTrackShortLabel(captionSummary.tracks[0])})${
-                      captionSummary.tracks[0].completed
-                        ? ' ✓'
-                        : ` ${formatTime(captionSummary.tracks[0].processedSeconds)}`
-                    }`}
-              </span>
-            ) : captionSummary && (captionSummary.cuesCount > 0 || captionSummary.processedSeconds > 0) ? (
-              <span
-                title={`${captionSummary.cuesCount} Việt Sub lines cached`}
-                className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-medium text-neutral-300"
-              >
-                {`VI ${formatTime(captionSummary.processedSeconds)}`}
+                {captionSummary.recordCompleted ? 'VI ✓' : 'VI'}
               </span>
             ) : null}
           </div>
