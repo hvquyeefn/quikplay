@@ -39,7 +39,10 @@ interface VideoPlayerProps {
   onToggleCaptions: () => void;
   onUpdateCaptionSettings: (patch: Partial<CaptionSettings>) => void;
   onQueueVideoSubtitles?: (video: LibraryVideo, quality?: CaptionGenerationConfig) => void;
-  onResetAndQueueVideoSubtitles?: (video: LibraryVideo) => void;
+  onResetAndQueueVideoSubtitles?: (
+    video: LibraryVideo,
+    options?: { quality?: CaptionGenerationConfig; trackId?: string },
+  ) => void;
   onRemoveFromSubQueue?: (videoId: string) => void;
 }
 
@@ -712,6 +715,8 @@ export function VideoPlayer({
                   captionProcessedSeconds={captions.processedSeconds}
                   captionIsComplete={captions.isCompleted}
                   cachedModelPreset={captions.cachedModelPreset}
+                  captionTracks={captions.tracks}
+                  activeCaptionTrackId={captions.activeTrackId}
                   isRetranslating={captions.isRetranslating}
                   retranslateProgress={captions.retranslateProgress}
                   isVideoInQueue={isVideoInQueue}
@@ -729,14 +734,42 @@ export function VideoPlayer({
                   onQueueVideoSubtitles={(quality) => {
                     onQueueVideoSubtitles?.(video, quality);
                   }}
+                  onSelectCaptionTrack={(trackId) => {
+                    void captions.selectTrack(trackId);
+                  }}
+                  onDeleteCaptionTrack={(trackId) => {
+                    const remainingAfterDelete = captions.tracks.length <= 1;
+                    if (remainingAfterDelete) {
+                      onRemoveFromSubQueue?.(video.id);
+                      if (captionSettings.enabled) {
+                        onUpdateCaptionSettings({ enabled: false });
+                      }
+                    }
+                    void captions.deleteTrack(trackId);
+                  }}
                   onRetranslateCaptions={() => {
                     void captions.retranslateVideoCaptions();
                   }}
                   onResetCaptions={() => {
+                    const activeTrack = captions.tracks.find(
+                      (t) => t.trackId === captions.activeTrackId,
+                    );
                     if (onResetAndQueueVideoSubtitles) {
-                      onResetAndQueueVideoSubtitles(video);
+                      onResetAndQueueVideoSubtitles(
+                        video,
+                        activeTrack
+                          ? {
+                              trackId: activeTrack.trackId,
+                              quality: {
+                                modelPreset: activeTrack.modelPreset,
+                                numBeams: activeTrack.numBeams ?? 4,
+                                translatorEngine: activeTrack.translatorEngine ?? 'qwen-1.5b',
+                              },
+                            }
+                          : undefined,
+                      );
                     } else {
-                      void captions.deleteVideoCaptions();
+                      void captions.deleteTrack();
                     }
                   }}
                   onDeleteCaptions={() => {

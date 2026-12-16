@@ -19,6 +19,7 @@ import {
   MAX_TRANSLATOR_ENGINE,
   MAX_WHISPER_MODEL,
   type CaptionBeamSize,
+  type CaptionGenerationConfig,
   type CaptionSettings,
   type TranslatorEngine,
   type WhisperModelPreset,
@@ -399,19 +400,23 @@ export default function App() {
   });
 
   const handleDeleteCaptionsForVideo = useCallback(
-    async (videoId: string) => {
-      if (activeVideo?.id === videoId && captionSettings.enabled) {
+    async (videoId: string, trackId?: string) => {
+      if (!trackId && activeVideo?.id === videoId && captionSettings.enabled) {
         setCaptionSettings((prev) => ({ ...prev, enabled: false }));
       }
-      await captionPreloader.deleteCaptionsForVideo(videoId);
+      await captionPreloader.deleteCaptionsForVideo(videoId, trackId);
     },
     [activeVideo?.id, captionPreloader, captionSettings.enabled],
   );
 
   const handleResetCaptionsForVideo = useCallback(
-    async (video: LibraryVideo) => {
+    async (
+      video: LibraryVideo,
+      options?: { quality?: CaptionGenerationConfig; trackId?: string },
+    ) => {
       await captionPreloader.resetCaptionsForVideo(video, {
         enqueue: true,
+        ...options,
       });
     },
     [captionPreloader],
@@ -645,8 +650,8 @@ export default function App() {
                       setCaptionSettings((prev) => ({ ...prev, enabled: true }));
                     }
                   }}
-                  onResetAndQueueVideoSubtitles={(v) => {
-                    void handleResetCaptionsForVideo(v);
+                  onResetAndQueueVideoSubtitles={(v, options) => {
+                    void handleResetCaptionsForVideo(v, options);
                   }}
                   onRemoveFromSubQueue={captionPreloader.removeFromQueue}
                 />
@@ -774,11 +779,14 @@ export default function App() {
                         onRequestDelete={handleRequestDelete}
                         onEnqueueCaptions={captionPreloader.enqueueVideo}
                         onRemoveFromQueue={captionPreloader.removeFromQueue}
-                        onResetCaptions={(v) => {
-                          void handleResetCaptionsForVideo(v);
+                        onSelectCaptionTrack={(videoId, trackId) => {
+                          void captionPreloader.selectCaptionTrackForVideo(videoId, trackId);
                         }}
-                        onDeleteCaptions={(videoId) => {
-                          void handleDeleteCaptionsForVideo(videoId);
+                        onResetCaptions={(v, options) => {
+                          void handleResetCaptionsForVideo(v, options);
+                        }}
+                        onDeleteCaptions={(videoId, trackId) => {
+                          void handleDeleteCaptionsForVideo(videoId, trackId);
                         }}
                       />
                     </div>

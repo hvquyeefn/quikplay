@@ -17,8 +17,12 @@ interface VideoGridProps {
     options?: { moveToFront?: boolean; quality?: CaptionGenerationConfig },
   ) => void;
   onRemoveFromQueue: (videoId: string) => void;
-  onResetCaptions: (video: LibraryVideo) => void;
-  onDeleteCaptions: (videoId: string) => void;
+  onSelectCaptionTrack: (videoId: string, trackId: string) => void;
+  onResetCaptions: (
+    video: LibraryVideo,
+    options?: { quality?: CaptionGenerationConfig; trackId?: string },
+  ) => void;
+  onDeleteCaptions: (videoId: string, trackId?: string) => void;
 }
 
 export function VideoGrid({
@@ -33,6 +37,7 @@ export function VideoGrid({
   onRequestDelete,
   onEnqueueCaptions,
   onRemoveFromQueue,
+  onSelectCaptionTrack,
   onResetCaptions,
   onDeleteCaptions,
 }: VideoGridProps) {
@@ -52,6 +57,7 @@ export function VideoGrid({
           onRequestDelete={onRequestDelete}
           onEnqueueCaptions={onEnqueueCaptions}
           onRemoveFromQueue={onRemoveFromQueue}
+          onSelectCaptionTrack={onSelectCaptionTrack}
           onResetCaptions={onResetCaptions}
           onDeleteCaptions={onDeleteCaptions}
         />

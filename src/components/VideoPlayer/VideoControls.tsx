@@ -11,9 +11,17 @@ import {
   type CaptionGenerationConfig,
   type CaptionModelProgress,
   type CaptionSettings,
+  type CaptionTrack,
   type WhisperModelPreset,
 } from '../../types/captions';
 import type { PlayerSizePreset } from '../../types/video';
+import { computeTotalCoveredSeconds } from '../../utils/captions';
+import {
+  getCaptionTrackId,
+  getCaptionTrackLabel,
+  getCaptionTrackShortLabel,
+  isTrackComplete,
+} from '../../utils/captionTracks';
 import { formatTime } from '../../utils/format';
 import { SpeedControlPanel } from '../SpeedPopup/SpeedPopup';
 
@@ -44,6 +52,8 @@ interface VideoControlsProps {
   captionProcessedSeconds: number;
   captionIsComplete?: boolean;
   cachedModelPreset: WhisperModelPreset | null;
+  captionTracks?: CaptionTrack[];
+  activeCaptionTrackId?: string | null;
   isRetranslating: boolean;
   retranslateProgress: CaptionModelProgress | null;
   isVideoInQueue: boolean;
@@ -57,6 +67,8 @@ interface VideoControlsProps {
   onToggleCaptions: () => void;
   onUpdateCaptionSettings: (patch: Partial<CaptionSettings>) => void;
   onQueueVideoSubtitles: (quality?: CaptionGenerationConfig) => void;
+  onSelectCaptionTrack?: (trackId: string) => void;
+  onDeleteCaptionTrack?: (trackId: string) => void;
   onRetranslateCaptions: () => void;
   onResetCaptions: () => void;
   onDeleteCaptions: () => void;
@@ -95,6 +107,8 @@ export function VideoControls({
   captionProcessedSeconds,
   captionIsComplete = false,
   cachedModelPreset,
+  captionTracks = [],
+  activeCaptionTrackId = null,
   isRetranslating,
   retranslateProgress,
   isVideoInQueue,
@@ -108,6 +122,8 @@ export function VideoControls({
   onToggleCaptions,
   onUpdateCaptionSettings,
   onQueueVideoSubtitles,
+  onSelectCaptionTrack,
+  onDeleteCaptionTrack,
   onRetranslateCaptions,
   onResetCaptions,
   onDeleteCaptions,
@@ -696,29 +712,96 @@ export function VideoControls({
                     </button>
                   </div>
 
-                  {(captionCuesCount === 0 ||
-                    (cachedModelPreset !== null && cachedModelPreset !== captionSettings.modelPreset) ||
-                    !captionIsComplete) && (
-                    <button
-                      type="button"
-                      disabled={isVideoInQueue}
-                      onClick={() =>
-                        onQueueVideoSubtitles({
-                          modelPreset: captionSettings.modelPreset,
-                          numBeams: captionSettings.numBeams ?? 4,
-                          translatorEngine: captionSettings.translatorEngine ?? 'qwen-1.5b',
-                        })
-                      }
-                      className="w-full rounded-xl border border-emerald-500/35 bg-emerald-500/15 px-3 py-1.5 text-xs font-medium text-emerald-200 transition hover:bg-emerald-500/25 disabled:cursor-default disabled:opacity-60"
-                    >
-                      {isVideoInQueue
-                        ? 'In Sub Queue...'
-                        : cachedModelPreset !== null && cachedModelPreset !== captionSettings.modelPreset
-                          ? `↑ Upgrade to ${captionSettings.modelPreset} in Sub Queue`
-                          : captionCuesCount > 0 && !captionIsComplete
-                            ? '+ Resume remaining in Sub Queue'
-                            : '+ Add to Sub Queue (selected option)'}
-                    </button>
+                  {(() => {
+                    const selectedConfig: CaptionGenerationConfig = {
+                      modelPreset: captionSettings.modelPreset,
+                      numBeams: captionSettings.numBeams ?? 4,
+                      translatorEngine: captionSettings.translatorEngine ?? 'qwen-1.5b',
+                    };
+                    const selectedTrackId = getCaptionTrackId(selectedConfig);
+                    const matchingTrack = captionTracks.find((t) => t.trackId === selectedTrackId);
+                    const matchingComplete = matchingTrack
+                      ? isTrackComplete(matchingTrack, duration > 0 ? duration : null)
+                      : captionIsComplete && captionCuesCount > 0 && cachedModelPreset === selectedConfig.modelPreset;
+                    const shortLabel = getCaptionTrackShortLabel(selectedConfig);
+
+                    if (matchingComplete && !isVideoInQueue) {
+                      return null;
+                    }
+
+                    return (
+                      <button
+                        type="button"
+                        disabled={isVideoInQueue}
+                        onClick={() => onQueueVideoSubtitles(selectedConfig)}
+                        className="w-full rounded-xl border border-emerald-500/35 bg-emerald-500/15 px-3 py-1.5 text-xs font-medium text-emerald-200 transition hover:bg-emerald-500/25 disabled:cursor-default disabled:opacity-60"
+                      >
+                        {isVideoInQueue
+                          ? 'In Sub Queue...'
+                          : matchingTrack && !matchingComplete
+                            ? `+ Resume "${shortLabel}" in Sub Queue`
+                            : `+ Add "${shortLabel}" to Sub Queue`}
+                      </button>
+                    );
+                  })()}
+
+                  {captionTracks.length > 0 && (
+                    <div className="rounded-xl border border-base-800 bg-base-950/60 p-2">
+                      <div className="mb-1.5 flex items-center justify-between text-[11px]">
+                        <span className="font-medium text-neutral-200">
+                          Saved Versions ({captionTracks.length})
+                        </span>
+                        <span className="text-[10px] text-neutral-500">Click to switch</span>
+                      </div>
+                      <div className="flex max-h-28 flex-col gap-1 overflow-y-auto pr-0.5">
+                        {captionTracks.map((track) => {
+                          const isActiveTrack = track.trackId === activeCaptionTrackId;
+                          const trackComplete = isTrackComplete(
+                            track,
+                            duration > 0 ? duration : null,
+                          );
+                          const trackSecs = computeTotalCoveredSeconds(track.processedWindows);
+                          return (
+                            <div
+                              key={track.trackId}
+                              className={`flex items-center justify-between gap-1.5 rounded-lg px-2 py-1 transition ${
+                                isActiveTrack
+                                  ? 'border border-emerald-500/40 bg-emerald-500/15 text-emerald-100'
+                                  : 'bg-base-900 text-neutral-300 hover:bg-white/10'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => onSelectCaptionTrack?.(track.trackId)}
+                                className="flex min-w-0 flex-1 flex-col text-left"
+                              >
+                                <span className="flex items-center gap-1.5 truncate text-[11px] font-medium">
+                                  <span className="shrink-0 text-[9px]">
+                                    {isActiveTrack ? '●' : '○'}
+                                  </span>
+                                  <span className="truncate">{getCaptionTrackLabel(track)}</span>
+                                </span>
+                                <span className="pl-3.5 text-[9px] text-neutral-400">
+                                  {track.cues.length} lines · {formatTime(trackSecs)}
+                                  {trackComplete ? ' ✓' : ' (partial)'}
+                                </span>
+                              </button>
+                              {onDeleteCaptionTrack && (
+                                <button
+                                  type="button"
+                                  onClick={() => onDeleteCaptionTrack(track.trackId)}
+                                  title={`Delete ${getCaptionTrackLabel(track)}`}
+                                  aria-label={`Delete ${getCaptionTrackLabel(track)}`}
+                                  className="shrink-0 rounded px-1 py-0.5 text-[10px] text-neutral-500 transition hover:bg-red-500/20 hover:text-red-300"
+                                >
+                                  ✕
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
                   )}
 
                   <div>

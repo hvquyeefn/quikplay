@@ -8,6 +8,7 @@ import {
   type VideoCaptionSummary,
 } from '../../types/captions';
 import type { LibraryVideo } from '../../types/video';
+import { getCaptionTrackId, getCaptionTrackShortLabel } from '../../utils/captionTracks';
 import { formatTime } from '../../utils/format';
 
 export interface VideoQueueEntry {
@@ -31,8 +32,12 @@ interface VideoCardProps {
     options?: { moveToFront?: boolean; quality?: CaptionGenerationConfig },
   ) => void;
   onRemoveFromQueue: (videoId: string) => void;
-  onResetCaptions: (video: LibraryVideo) => void;
-  onDeleteCaptions: (videoId: string) => void;
+  onSelectCaptionTrack: (videoId: string, trackId: string) => void;
+  onResetCaptions: (
+    video: LibraryVideo,
+    options?: { quality?: CaptionGenerationConfig; trackId?: string },
+  ) => void;
+  onDeleteCaptions: (videoId: string, trackId?: string) => void;
 }
 
 export function VideoCard({
@@ -47,6 +52,7 @@ export function VideoCard({
   onRequestDelete,
   onEnqueueCaptions,
   onRemoveFromQueue,
+  onSelectCaptionTrack,
   onResetCaptions,
   onDeleteCaptions,
 }: VideoCardProps) {
@@ -313,21 +319,34 @@ export function VideoCard({
               <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
                 Queue #{queueEntry?.position}
               </span>
-            ) : captionSummary?.completed ? (
+            ) : captionSummary && captionSummary.tracks.length > 0 ? (
               <span
-                title={`${captionSummary.cuesCount} Việt Sub lines cached (${captionSummary.modelPreset ?? 'large-v3-turbo'})`}
-                className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300"
+                title={captionSummary.tracks
+                  .map(
+                    (t) =>
+                      `${t.label}: ${t.cuesCount} lines (${t.completed ? 'Complete' : formatTime(t.processedSeconds)})`,
+                  )
+                  .join('\n')}
+                className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                  captionSummary.recordCompleted
+                    ? 'bg-emerald-500/15 text-emerald-300'
+                    : 'bg-white/10 text-neutral-300'
+                }`}
               >
-                VI ✓
+                {captionSummary.tracks.length > 1
+                  ? `VI · ${captionSummary.tracks.length} subs${captionSummary.recordCompleted ? ' ✓' : ''}`
+                  : `VI (${getCaptionTrackShortLabel(captionSummary.tracks[0])})${
+                      captionSummary.tracks[0].completed
+                        ? ' ✓'
+                        : ` ${formatTime(captionSummary.tracks[0].processedSeconds)}`
+                    }`}
               </span>
             ) : captionSummary && (captionSummary.cuesCount > 0 || captionSummary.processedSeconds > 0) ? (
               <span
-                title={`${captionSummary.cuesCount} Việt Sub lines cached (${captionSummary.modelPreset ?? 'legacy'})`}
+                title={`${captionSummary.cuesCount} Việt Sub lines cached`}
                 className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-medium text-neutral-300"
               >
-                {captionSummary.isTargetPreset === false
-                  ? `VI (${captionSummary.modelPreset})${captionSummary.recordCompleted ? ' ✓' : ''}`
-                  : `VI ${formatTime(captionSummary.processedSeconds)}`}
+                {`VI ${formatTime(captionSummary.processedSeconds)}`}
               </span>
             ) : null}
           </div>
@@ -450,6 +469,10 @@ export function VideoCard({
                       {CAPTION_QUALITY_PROFILES.map((profile) => {
                         const isDefault =
                           defaultQuality && matchCaptionQualityProfile(defaultQuality) === profile.id;
+                        const profileTrackId = getCaptionTrackId(profile);
+                        const existingTrack = captionSummary?.tracks.find(
+                          (t) => t.trackId === profileTrackId,
+                        );
                         return (
                           <button
                             key={profile.id}
@@ -467,8 +490,11 @@ export function VideoCard({
                             }}
                             className="flex w-full items-center justify-between rounded px-2 py-1 text-left transition hover:bg-emerald-500/20"
                           >
-                            <span className="text-[11px] font-medium text-neutral-100">
-                              {profile.label}
+                            <span className="flex items-center gap-1 text-[11px] font-medium text-neutral-100">
+                              <span>{profile.label}</span>
+                              {existingTrack?.completed && (
+                                <span className="text-[10px] text-emerald-400">✓</span>
+                              )}
                             </span>
                             <span
                               className={`text-[9px] ${
@@ -501,6 +527,57 @@ export function VideoCard({
                 </>
               )}
 
+              {captionSummary && captionSummary.tracks.length > 0 && (
+                <div className="my-1 border-t border-base-800 px-2 pt-1.5">
+                  <p className="mb-1 px-1 text-[10px] font-medium uppercase tracking-wide text-neutral-500">
+                    Saved subs ({captionSummary.tracks.length})
+                  </p>
+                  <div className="flex max-h-28 flex-col gap-0.5 overflow-y-auto">
+                    {captionSummary.tracks.map((track) => {
+                      const isTrackActive = track.trackId === captionSummary.activeTrackId;
+                      return (
+                        <div
+                          key={track.trackId}
+                          className={`flex items-center justify-between gap-1 rounded px-1.5 py-1 text-[10px] ${
+                            isTrackActive ? 'bg-emerald-500/15 text-emerald-200' : 'text-neutral-300 hover:bg-base-800'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onSelectCaptionTrack(video.id, track.trackId);
+                            }}
+                            className="flex min-w-0 flex-1 items-center gap-1 text-left"
+                            title={`${track.label} · ${track.cuesCount} lines`}
+                          >
+                            <span className="shrink-0 text-[9px]">
+                              {isTrackActive ? '●' : '○'}
+                            </span>
+                            <span className="truncate font-medium">
+                              {getCaptionTrackShortLabel(track)}
+                            </span>
+                            <span className="shrink-0 text-[9px] text-neutral-400">
+                              {track.cuesCount}L{track.completed ? ' ✓' : ''}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onDeleteCaptions(video.id, track.trackId);
+                            }}
+                            title={`Delete ${track.label}`}
+                            aria-label={`Delete ${track.label} subtitle`}
+                            className="shrink-0 rounded px-1 text-[10px] text-neutral-500 transition hover:bg-red-500/20 hover:text-red-300"
+                          >
+                            ✕
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {hasCachedCaptions && (
                 <>
                   <button
@@ -508,12 +585,28 @@ export function VideoCard({
                     role="menuitem"
                     onClick={() => {
                       setMenuOpen(false);
-                      onResetCaptions(video);
+                      const active =
+                        captionSummary?.tracks.find(
+                          (t) => t.trackId === captionSummary.activeTrackId,
+                        ) ?? captionSummary?.tracks[0];
+                      onResetCaptions(
+                        video,
+                        active
+                          ? {
+                              trackId: active.trackId,
+                              quality: {
+                                modelPreset: active.modelPreset,
+                                numBeams: active.numBeams,
+                                translatorEngine: active.translatorEngine,
+                              },
+                            }
+                          : undefined,
+                      );
                     }}
                     className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-amber-200 transition hover:bg-base-800"
                   >
                     <span aria-hidden="true">↺</span>
-                    <span>Reset sub</span>
+                    <span>Reset active sub</span>
                   </button>
                   <button
                     type="button"
@@ -525,7 +618,9 @@ export function VideoCard({
                     className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-red-300 transition hover:bg-red-500/10"
                   >
                     <span aria-hidden="true">✕</span>
-                    <span>Delete sub</span>
+                    <span>
+                      {(captionSummary?.tracks.length ?? 0) > 1 ? 'Delete all subs' : 'Delete sub'}
+                    </span>
                   </button>
                 </>
               )}
