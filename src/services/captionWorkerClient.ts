@@ -6,6 +6,7 @@ import type {
   TranslatorEngine,
   WhisperModelPreset,
 } from '../types/captions';
+import { stripCaptionArtifacts } from '../utils/captionText';
 import type { AsrSegment } from '../workers/captionWorker';
 
 export type WorkerPriority = 'high' | 'low';
@@ -561,13 +562,18 @@ class CaptionWorkerClient {
       this.pumpTranslatorQueue();
     });
 
-    return options.segments.map((seg, idx) => ({
-      id: `${options.chunkStartSec.toFixed(2)}-${idx}-${seg.start.toFixed(2)}`,
-      start: seg.start,
-      end: seg.end,
-      en: seg.en,
-      vi: translations[idx]?.trim() || seg.en,
-    }));
+    return options.segments.map((seg, idx) => {
+      const cleanEn = stripCaptionArtifacts(seg.en, { stripForeign: true }) || seg.en;
+      const cleanVi =
+        stripCaptionArtifacts(translations[idx] ?? '', { stripForeign: true }) || cleanEn;
+      return {
+        id: `${options.chunkStartSec.toFixed(2)}-${idx}-${seg.start.toFixed(2)}`,
+        start: seg.start,
+        end: seg.end,
+        en: cleanEn,
+        vi: cleanVi,
+      };
+    });
   }
 
   async processChunk(options: {

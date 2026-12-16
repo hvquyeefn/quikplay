@@ -7,6 +7,13 @@ import {
   type TranslationPipeline,
 } from '@huggingface/transformers';
 import type { CaptionModelProgress, TranslatorEngine } from '../types/captions';
+import {
+  containsForeignScript,
+  hasExcessiveRepetition,
+  isLikelyUntranslatedEnglish,
+  parseNumberedTranslations,
+  stripCaptionArtifacts,
+} from '../utils/captionText';
 
 env.allowLocalModels = false;
 
@@ -242,29 +249,83 @@ async function getLlmPipeline(engine: 'qwen-0.5b' | 'qwen-1.5b'): Promise<TextGe
   return llmPipePromise;
 }
 
-function hasExcessiveRepetition(text: string): boolean {
-  if (/\b(\w+)(?:\s+\1\b){3,}/i.test(text)) return true;
-  if (/([^\s]{2,12})(?:\s*\1){3,}/i.test(text)) return true;
-  return false;
-}
+function finalizeVietnameseCandidate(
+  raw: string,
+  options: { rejectForeign?: boolean } = {},
+): string | null {
+  if (!raw || (options.rejectForeign && containsForeignScript(raw))) {
+    return null;
+  }
 
-function cleanVietnameseSentence(raw: string, fallbackEn: string): string {
-  const cleaned = raw
-    .replace(/[♪♫🎵]+/g, ' ')
-    .replace(/^\s*[-–—]+\s*/, '')
-    .replace(/\s+([.,!?;:])/g, '$1')
-    .replace(/\s+/g, ' ')
-    .replace(/^[.\s]+/, '')
-    .trim();
-
-  if (!cleaned) return fallbackEn;
-  if (hasExcessiveRepetition(cleaned)) return fallbackEn;
+  const cleaned = stripCaptionArtifacts(raw, { stripForeign: true });
+  if (!cleaned || hasExcessiveRepetition(cleaned)) {
+    return null;
+  }
 
   const deduped = cleaned.replace(/(\b[\p{L}\p{N}]+\b[.,!?]*)(?:\s+\1){2,}/giu, '$1').trim();
-  if (!deduped) return fallbackEn;
+  if (!deduped) return null;
 
-  // Capitalize first letter if lowercase after trimming artifacts.
   return deduped.charAt(0).toUpperCase() + deduped.slice(1);
+}
+
+async function runSentenceTranslator(
+  translator: TranslationPipeline,
+  inputs: string[],
+  options: Record<string, unknown>,
+): Promise<Array<{ translation_text?: string }>> {
+  try {
+    return (await translator(inputs, {
+      ...options,
+      num_beams: 3,
+    })) as Array<{ translation_text?: string }>;
+  } catch {
+    return (await translator(inputs, options)) as Array<{ translation_text?: string }>;
+  }
+}
+
+async function translateLinesWithOpusRetry(
+  opus: TranslationPipeline,
+  englishLines: string[],
+): Promise<string[]> {
+  if (englishLines.length === 0) return [];
+  const callOptions = {
+    no_repeat_ngram_size: 3,
+    repetition_penalty: 1.25,
+    max_new_tokens: 112,
+  };
+  const firstPass = await runSentenceTranslator(opus, englishLines, callOptions);
+  const results = new Array<string>(englishLines.length);
+  const retryIndices: number[] = [];
+
+  for (let i = 0; i < englishLines.length; i++) {
+    const cleaned = finalizeVietnameseCandidate(firstPass[i]?.translation_text ?? '');
+    if (cleaned && !isLikelyUntranslatedEnglish(cleaned, englishLines[i])) {
+      results[i] = cleaned;
+    } else {
+      retryIndices.push(i);
+    }
+  }
+
+  if (retryIndices.length > 0) {
+    // Lowercasing noisy/all-caps short English cues often prevents MarianMT from echoing English.
+    const retryInputs = retryIndices.map((idx) => {
+      const src = stripCaptionArtifacts(englishLines[idx], { stripForeign: true });
+      return src.length > 1 ? src.charAt(0).toUpperCase() + src.slice(1).toLowerCase() : src;
+    });
+    const secondPass = await runSentenceTranslator(opus, retryInputs, callOptions);
+    for (let k = 0; k < retryIndices.length; k++) {
+      const targetIdx = retryIndices[k];
+      const cleanedRetry = finalizeVietnameseCandidate(secondPass[k]?.translation_text ?? '');
+      if (cleanedRetry && !isLikelyUntranslatedEnglish(cleanedRetry, englishLines[targetIdx])) {
+        results[targetIdx] = cleanedRetry;
+      } else {
+        const cleanedFirst = finalizeVietnameseCandidate(firstPass[targetIdx]?.translation_text ?? '');
+        results[targetIdx] = cleanedFirst ?? englishLines[targetIdx];
+      }
+    }
+  }
+
+  return results;
 }
 
 /**
@@ -293,7 +354,7 @@ async function translateWithSentenceModel(
       : {
           no_repeat_ngram_size: 3,
           repetition_penalty: 1.25,
-          max_new_tokens: 96,
+          max_new_tokens: 112,
         };
 
   // Group incomplete adjacent cues (max 2 cues per group) to preserve cross-cue grammar.
@@ -320,16 +381,26 @@ async function translateWithSentenceModel(
   }
 
   const groupInputs = groups.map((g) => g.combinedEn);
-  const outputs = await translator(groupInputs, callOptions);
+  const outputs = await runSentenceTranslator(translator, groupInputs, callOptions);
   if (generation < currentGeneration) {
     return null;
   }
 
   const results = new Array<string>(texts.length);
+  const failedCueIndices: number[] = [];
+
   for (let gIdx = 0; gIdx < groups.length; gIdx++) {
     const group = groups[gIdx];
-    const rawVi = outputs[gIdx]?.translation_text ?? '';
-    const cleaned = cleanVietnameseSentence(rawVi, group.combinedEn);
+    const cleaned = finalizeVietnameseCandidate(outputs[gIdx]?.translation_text ?? '', {
+      rejectForeign: true,
+    });
+
+    if (!cleaned || isLikelyUntranslatedEnglish(cleaned, group.combinedEn)) {
+      for (const idx of group.indices) {
+        failedCueIndices.push(idx);
+      }
+      continue;
+    }
 
     if (group.indices.length === 1) {
       results[group.indices[0]] = cleaned;
@@ -342,8 +413,7 @@ async function translateWithSentenceModel(
     const ratio = texts[idxA].length / Math.max(1, texts[idxA].length + texts[idxB].length);
     const words = cleaned.split(/\s+/);
     if (words.length < 4) {
-      results[idxA] = cleaned;
-      results[idxB] = cleaned;
+      failedCueIndices.push(idxA, idxB);
     } else {
       const splitWordIdx = Math.max(
         1,
@@ -354,25 +424,19 @@ async function translateWithSentenceModel(
     }
   }
 
-  return results;
-}
-
-function parseNumberedTranslations(rawResponse: string, expectedCount: number): Array<string | null> {
-  const results = new Array<string | null>(expectedCount).fill(null);
-  const lines = rawResponse
-    .split('\n')
-    .map((l) => l.trim())
-    .filter(Boolean);
-
-  for (const line of lines) {
-    const match = /^\[?(\d{1,3})\]?\s*[:.\-)]\s*(.+)$/.exec(line);
-    if (match) {
-      const num = Number(match[1]);
-      if (num >= 1 && num <= expectedCount) {
-        results[num - 1] = match[2].trim();
-      }
+  // Re-translate any failed or echoed cues individually via OPUS-MT retry.
+  if (failedCueIndices.length > 0) {
+    if (generation < currentGeneration) return null;
+    const opus = engine === 'opus-mt' ? translator : await getOpusFallback();
+    const retried = await translateLinesWithOpusRetry(
+      opus,
+      failedCueIndices.map((idx) => texts[idx]),
+    );
+    for (let k = 0; k < failedCueIndices.length; k++) {
+      results[failedCueIndices[k]] = retried[k];
     }
   }
+
   return results;
 }
 
@@ -387,8 +451,8 @@ async function translateWithContextLlm(
     return null;
   }
 
-  // Process up to 6 cues per prompt so Qwen stays fast and never loses numbering.
-  const BATCH_SIZE = 6;
+  // Use 4 cues per prompt + generous token budget so Vietnamese UTF-8 tokens never truncate.
+  const BATCH_SIZE = 4;
   const output: string[] = [];
   let rollingContext = [...contextBefore].slice(-3);
 
@@ -399,7 +463,7 @@ async function translateWithContextLlm(
     const batch = texts.slice(offset, offset + BATCH_SIZE);
     const contextBlock =
       rollingContext.length > 0
-        ? `Previous context (do NOT translate):\n${rollingContext.map((c) => `- ${c}`).join('\n')}\n\n`
+        ? `Previous context (for reference only, do NOT output):\n${rollingContext.map((c) => `- ${c}`).join('\n')}\n\n`
         : '';
 
     const numberedInput = batch.map((t, idx) => `[${idx + 1}] ${t}`).join('\n');
@@ -407,16 +471,16 @@ async function translateWithContextLlm(
       {
         role: 'system',
         content:
-          'You translate English movie subtitles into natural, conversational Vietnamese. Keep pronouns consistent across lines. Output ONLY numbered lines in the exact format "[1] ..." without any notes.',
+          'You are a professional English-to-Vietnamese movie subtitle translator. Translate EVERY numbered line completely into natural spoken Vietnamese. NEVER keep full English sentences, NEVER output Chinese characters, symbols, or explanations. Output ONLY lines formatted strictly as:\n[1] <Vietnamese translation>',
       },
       {
         role: 'user',
-        content: `${contextBlock}Translate these ${batch.length} lines to natural Vietnamese:\n${numberedInput}`,
+        content: `${contextBlock}Translate all ${batch.length} lines below into 100% natural Vietnamese:\n${numberedInput}`,
       },
     ];
 
     const res = await generator(messages, {
-      max_new_tokens: Math.min(360, batch.length * 64 + 32),
+      max_new_tokens: Math.min(512, batch.length * 96 + 48),
       do_sample: false,
       repetition_penalty: 1.15,
     });
@@ -432,34 +496,37 @@ async function translateWithContextLlm(
     const assistantText = typeof rawContent === 'string' ? rawContent : '';
 
     const parsed = parseNumberedTranslations(assistantText, batch.length);
+    const validated: Array<string | null> = new Array(batch.length).fill(null);
+    const missingIndices: number[] = [];
 
-    // Fill any missed lines seamlessly via OPUS-MT fallback so no line is ever dropped.
-    const missingIndices = parsed
-      .map((val, idx) => (val ? -1 : idx))
-      .filter((idx) => idx >= 0);
+    for (let i = 0; i < batch.length; i++) {
+      const candidate = parsed[i];
+      const cleaned = candidate
+        ? finalizeVietnameseCandidate(candidate, { rejectForeign: true })
+        : null;
+      if (cleaned && !isLikelyUntranslatedEnglish(cleaned, batch[i])) {
+        validated[i] = cleaned;
+      } else {
+        missingIndices.push(i);
+      }
+    }
 
+    // Fallback cleanly via OPUS-MT (+ single-cue retry) for any missed, echoed, or CJK-tainted line.
     let fallbackTranslations: string[] = [];
     if (missingIndices.length > 0) {
+      if (generation < currentGeneration) {
+        return null;
+      }
       const opus = await getOpusFallback();
-      const missingTexts = missingIndices.map((idx) => batch[idx]);
-      const opusRes = await opus(missingTexts, {
-        no_repeat_ngram_size: 3,
-        repetition_penalty: 1.25,
-        max_new_tokens: 96,
-      });
-      fallbackTranslations = opusRes.map((r, i) =>
-        cleanVietnameseSentence(r.translation_text ?? '', missingTexts[i]),
+      fallbackTranslations = await translateLinesWithOpusRetry(
+        opus,
+        missingIndices.map((idx) => batch[idx]),
       );
     }
 
     let fbPtr = 0;
     for (let i = 0; i < batch.length; i++) {
-      const candidate = parsed[i];
-      if (candidate) {
-        output.push(cleanVietnameseSentence(candidate, batch[i]));
-      } else {
-        output.push(fallbackTranslations[fbPtr++] ?? batch[i]);
-      }
+      output.push(validated[i] ?? fallbackTranslations[fbPtr++] ?? batch[i]);
     }
 
     rollingContext = batch.slice(-3);

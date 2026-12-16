@@ -9,6 +9,7 @@ import {
   type ProgressInfo,
 } from '@huggingface/transformers';
 import type { CaptionBeamSize, CaptionModelProgress, WhisperModelPreset } from '../types/captions';
+import { hasExcessiveRepetition, stripCaptionArtifacts } from '../utils/captionText';
 
 env.allowLocalModels = false;
 
@@ -273,28 +274,23 @@ async function detectSpeechSpans(audio: Float32Array): Promise<SpeechSpan[]> {
 const HALLUCINATION_PATTERNS = [
   /^\[.*\]$/,
   /^\(.*\)$/,
-  /^thank you( very much)?(\s+for watching)?[.!]*$/i,
-  /^thanks for watching[.!]*$/i,
-  /^subtitles by/i,
-  /^you$/i,
-  /^bye[.!]*$/i,
-  /^(ah+|oh+|uh+|um+|hm+|mm+|mhm+)[.!?]*$/i,
-  /^(to|a|an|the|and|or|in|on|of|is|it)[.!?]*$/i,
+  /^(?:thanks?|thank you)(?:\s+(?:so|very)\s+much)?(?:\s+for\s+watching)?[.!,]*$/i,
+  /^(?:please\s+)?(?:like\s+and\s+)?subscribe(?:\s+to\s+the\s+channel)?[.!,]*$/i,
+  /^(?:subtitles?|captions?)\s+by\b/i,
+  /\bamara\.org\b/i,
+  /^you[.!]*$/i,
+  /^(?:bye(?:\s+bye)?|see you(?: next time)?)[.!]*$/i,
+  /^(?:ah+|oh+|uh+|um+|hm+|mm+|mhm+)[.!?]*$/i,
+  /^(?:to|a|an|the|and|or|in|on|of|is|it)[.!?]*$/i,
   /^[.\s,!?♪♫-]+$/,
 ];
 
-function hasExcessiveRepetition(text: string): boolean {
-  if (/\b(\w+)(?:\s+\1\b){3,}/i.test(text)) return true;
-  if (/([^\s]{2,12})(?:\s*\1){3,}/i.test(text)) return true;
-  return false;
-}
-
 function cleanTranscriptText(raw: string): string {
-  const withoutTags = raw
-    .replace(/\[[^\]]*\]|\([^)]*\)|[♪♫🎵]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  if (!withoutTags) return '';
+  const withoutTags = stripCaptionArtifacts(raw, {
+    stripAllBrackets: true,
+    stripForeign: true,
+  });
+  if (!withoutTags || !/[a-zA-Z]/.test(withoutTags)) return '';
   if (hasExcessiveRepetition(withoutTags)) return '';
   for (const pattern of HALLUCINATION_PATTERNS) {
     if (pattern.test(withoutTags)) return '';
