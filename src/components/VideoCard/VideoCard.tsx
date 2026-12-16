@@ -545,6 +545,7 @@ export function VideoCard({
                                     }`}
                                   >
                                     {profile.modelPreset.replace('large-v3-', '')} · {profile.numBeams}x
+                                    {profile.translatorEngine === 'ollama' ? ' · Ollama' : ''}
                                   </span>
                                 </button>
                               );

@@ -14,6 +14,12 @@ import { useFolderCaptionPreloader } from './hooks/useFolderCaptionPreloader';
 import { useVideoLibrary } from './hooks/useVideoLibrary';
 import { useVideoPlayer } from './hooks/useVideoPlayer';
 import { useVideoProgress } from './hooks/useVideoProgress';
+import { captionWorkerClient } from './services/captionWorkerClient';
+import {
+  loadOllamaConfig,
+  OLLAMA_CONFIG_KEY,
+  type OllamaConfig,
+} from './services/ollamaService';
 import { saveSyncedPref, subscribeRemoteDbUpdate } from './services/sharedDbSync';
 import {
   MAX_BEAM_SIZE,
@@ -69,7 +75,12 @@ function normalizeBeamSize(val: unknown): CaptionBeamSize {
 }
 
 function normalizeTranslatorEngine(val: unknown): TranslatorEngine {
-  return val === 'opus-mt' || val === 'nllb-600m' || val === 'qwen-0.5b' || val === 'qwen-1.5b'
+  return val === 'opus-mt' ||
+    val === 'nllb-600m' ||
+    val === 'qwen-0.5b' ||
+    val === 'qwen-1.5b' ||
+    val === 'gemma-3-1b' ||
+    val === 'ollama'
     ? val
     : MAX_TRANSLATOR_ENGINE;
 }
@@ -168,6 +179,7 @@ export default function App() {
   const [currentPage, setCurrentPage] = useState<AppPage>(getInitialPage);
   const [shortcuts, setShortcuts] = useState<ShortcutMap>(loadShortcuts);
   const [captionSettings, setCaptionSettings] = useState<CaptionSettings>(loadCaptionSettings);
+  const [ollamaConfig, setOllamaConfig] = useState<OllamaConfig>(() => loadOllamaConfig());
   const [queuePanelOpen, setQueuePanelOpen] = useState(false);
 
   const effectivePlaybackRate = videoPlaybackRateOverride ?? globalPlaybackRate;
@@ -220,6 +232,7 @@ export default function App() {
       setGlobalPlaybackRate(loadPlaybackRate());
       setShortcuts(loadShortcuts());
       setCaptionSettings(loadCaptionSettings());
+      setOllamaConfig(loadOllamaConfig());
     });
   }, []);
 
@@ -249,8 +262,14 @@ export default function App() {
   }, [captionSettings]);
 
   useEffect(() => {
+    captionWorkerClient.setOllamaConfig(ollamaConfig);
+    if (!prefsInitializedRef.current || skipNextPrefSyncRef.current) return;
+    saveSyncedPref(OLLAMA_CONFIG_KEY, JSON.stringify(ollamaConfig));
+  }, [ollamaConfig]);
+
+  useEffect(() => {
     skipNextPrefSyncRef.current = false;
-  }, [sizeSetting, seekSeconds, globalPlaybackRate, shortcuts, captionSettings]);
+  }, [sizeSetting, seekSeconds, globalPlaybackRate, shortcuts, captionSettings, ollamaConfig]);
 
   useEffect(() => {
     prefsInitializedRef.current = true;
@@ -747,7 +766,7 @@ export default function App() {
                         defaultQuality={{
                           modelPreset: captionSettings.modelPreset,
                           numBeams: captionSettings.numBeams ?? 4,
-                          translatorEngine: captionSettings.translatorEngine ?? 'qwen-1.5b',
+                          translatorEngine: captionSettings.translatorEngine ?? 'gemma-3-1b',
                         }}
                         onSelect={handleSelectVideo}
                         onResetProgress={handleResetProgress}
@@ -818,6 +837,8 @@ export default function App() {
           modelPreset={captionSettings.modelPreset}
           numBeams={captionSettings.numBeams}
           translatorEngine={captionSettings.translatorEngine}
+          ollamaConfig={ollamaConfig}
+          onOllamaConfigChange={setOllamaConfig}
           modelProgress={captionPreloader.modelProgress}
           error={captionPreloader.preloadState.error}
           isWasmFallback={captionPreloader.isWasmFallback}

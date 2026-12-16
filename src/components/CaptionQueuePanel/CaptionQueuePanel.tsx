@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   CAPTION_QUALITY_PROFILES,
   matchCaptionQualityProfile,
@@ -11,6 +11,13 @@ import {
   type WhisperModelPreset,
 } from '../../types/captions';
 import { getCaptionTrackId } from '../../utils/captionTracks';
+import {
+  checkOllamaConnection,
+  DEFAULT_OLLAMA_CONFIG,
+  normalizeOllamaUrl,
+  type OllamaConfig,
+  type OllamaConnectionStatus,
+} from '../../services/ollamaService';
 
 interface CaptionQueuePanelProps {
   isOpen: boolean;
@@ -21,6 +28,8 @@ interface CaptionQueuePanelProps {
   modelPreset: WhisperModelPreset;
   numBeams?: CaptionBeamSize;
   translatorEngine?: TranslatorEngine;
+  ollamaConfig?: OllamaConfig;
+  onOllamaConfigChange?: (config: OllamaConfig) => void;
   modelProgress: CaptionModelProgress | null;
   error: string | null;
   isWasmFallback?: boolean;
@@ -43,7 +52,9 @@ export function CaptionQueuePanel({
   isRunning,
   modelPreset,
   numBeams = 4,
-  translatorEngine = 'qwen-1.5b',
+  translatorEngine = 'gemma-3-1b',
+  ollamaConfig = DEFAULT_OLLAMA_CONFIG,
+  onOllamaConfigChange,
   modelProgress,
   error,
   isWasmFallback = false,
@@ -59,6 +70,27 @@ export function CaptionQueuePanel({
 }: CaptionQueuePanelProps) {
   const [draggedVideoId, setDraggedVideoId] = useState<string | null>(null);
   const [dragOverVideoId, setDragOverVideoId] = useState<string | null>(null);
+  const [ollamaOpen, setOllamaOpen] = useState(false);
+  const [ollamaStatus, setOllamaStatus] = useState<OllamaConnectionStatus | null>(null);
+  const [checkingOllama, setCheckingOllama] = useState(false);
+
+  const hasOllamaQueueItem = queue.some((item) => item.translatorEngine === 'ollama');
+
+  const handleCheckOllama = useCallback(async () => {
+    setCheckingOllama(true);
+    try {
+      const nextStatus = await checkOllamaConnection(ollamaConfig);
+      setOllamaStatus(nextStatus);
+    } finally {
+      setCheckingOllama(false);
+    }
+  }, [ollamaConfig]);
+
+  useEffect(() => {
+    if (isOpen && (ollamaOpen || hasOllamaQueueItem)) {
+      void handleCheckOllama();
+    }
+  }, [handleCheckOllama, hasOllamaQueueItem, isOpen, ollamaOpen]);
 
   const activeItem = queue.find((item) => item.status === 'processing') ?? null;
   const activePreset = activeItem?.modelPreset ?? modelPreset;
@@ -172,8 +204,120 @@ export function CaptionQueuePanel({
                   Clear all
                 </button>
               )}
+              <button
+                type="button"
+                onClick={() => setOllamaOpen((prev) => !prev)}
+                title="Configure Local Ollama offline AI translation"
+                className={`rounded-lg px-2 py-1 text-[11px] transition ${
+                  ollamaOpen || hasOllamaQueueItem
+                    ? 'bg-white/15 text-neutral-100'
+                    : 'text-neutral-400 hover:bg-white/10 hover:text-neutral-200'
+                }`}
+              >
+                Ollama
+              </button>
             </div>
           </div>
+
+          {(ollamaOpen || hasOllamaQueueItem) && (
+            <div className="flex flex-col gap-1.5 border-b border-base-800 bg-base-950/70 px-3.5 py-2 text-[11px]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 font-medium text-neutral-200">
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      ollamaStatus?.ok && ollamaStatus.resolvedModel
+                        ? 'bg-emerald-400'
+                        : ollamaStatus?.ok
+                          ? 'bg-amber-400'
+                          : 'bg-neutral-500'
+                    }`}
+                  />
+                  <span>
+                    Ollama Local
+                    {ollamaStatus?.resolvedModel ? ` · ${ollamaStatus.resolvedModel}` : ''}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  disabled={checkingOllama}
+                  onClick={() => void handleCheckOllama()}
+                  className="rounded bg-white/10 px-2 py-0.5 text-[10px] text-neutral-200 transition hover:bg-white/20 disabled:opacity-50"
+                >
+                  {checkingOllama ? 'Checking...' : 'Check'}
+                </button>
+              </div>
+
+              {onOllamaConfigChange && (
+                <div className="grid grid-cols-2 gap-1.5">
+                  <input
+                    type="url"
+                    aria-label="Local Ollama URL"
+                    value={ollamaConfig.url}
+                    onChange={(e) =>
+                      onOllamaConfigChange({
+                        ...ollamaConfig,
+                        url: e.target.value,
+                      })
+                    }
+                    onBlur={(e) =>
+                      onOllamaConfigChange({
+                        ...ollamaConfig,
+                        url: normalizeOllamaUrl(e.target.value),
+                      })
+                    }
+                    placeholder="http://127.0.0.1:11434"
+                    className="rounded border border-white/10 bg-neutral-900 px-2 py-1 text-[10px] text-neutral-200 outline-none focus:border-emerald-400/50"
+                  />
+                  <select
+                    aria-label="Ollama translation model"
+                    value={ollamaConfig.model}
+                    onChange={(e) =>
+                      onOllamaConfigChange({
+                        ...ollamaConfig,
+                        model: e.target.value,
+                      })
+                    }
+                    className="rounded border border-white/10 bg-neutral-900 px-2 py-1 text-[10px] text-neutral-200 outline-none focus:border-emerald-400/50"
+                  >
+                    <option value="auto">Auto (best installed)</option>
+                    {ollamaConfig.model !== 'auto' &&
+                      !ollamaStatus?.models.some((m) => m.name === ollamaConfig.model) && (
+                        <option value={ollamaConfig.model}>{ollamaConfig.model}</option>
+                      )}
+                    {ollamaStatus?.models
+                      .filter((m) => !/embed/i.test(m.name))
+                      .map((m) => (
+                        <option key={m.name} value={m.name}>
+                          {m.name}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              )}
+
+              {ollamaStatus && !ollamaStatus.ok && (
+                <p className="text-[10px] leading-snug text-amber-300/90">
+                  Ollama chưa chạy. Mở Terminal chạy{' '}
+                  <code className="rounded bg-white/10 px-1 text-neutral-100">
+                    ollama serve && ollama pull gemma3:4b
+                  </code>{' '}
+                  rồi bấm Check.
+                </p>
+              )}
+              {ollamaStatus?.ok && !ollamaStatus.resolvedModel && (
+                <p className="text-[10px] leading-snug text-amber-300/90">
+                  Chưa có model dịch. Chạy{' '}
+                  <code className="rounded bg-white/10 px-1 text-neutral-100">
+                    ollama pull gemma3:4b
+                  </code>{' '}
+                  hoặc{' '}
+                  <code className="rounded bg-white/10 px-1 text-neutral-100">
+                    ollama pull translategemma:4b
+                  </code>
+                </p>
+              )}
+            </div>
+          )}
 
           {/* Queue items list */}
           <div className="flex-1 overflow-y-auto p-2">
@@ -349,7 +493,8 @@ export function CaptionQueuePanel({
                                         disabled={alreadyDone}
                                         className="bg-neutral-900"
                                       >
-                                        {p.label} ({p.modelPreset}){alreadyDone ? ' ✓ Saved' : ''}
+                                        {p.label} ({p.modelPreset === 'large-v3-turbo' ? 'turbo' : p.modelPreset} · {p.numBeams}x)
+                                        {alreadyDone ? ' ✓ Saved' : ''}
                                       </option>
                                     );
                                   })}
