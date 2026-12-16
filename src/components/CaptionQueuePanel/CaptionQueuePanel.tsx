@@ -290,7 +290,10 @@ export function CaptionQueuePanel({
                           )}
                           {isDone && <span className="text-emerald-300">Completed</span>}
                           {isError && (
-                            <span className="truncate text-red-300" title={item.error}>
+                            <span
+                              className="line-clamp-2 break-words text-red-300"
+                              title={item.error}
+                            >
                               {item.error || 'Error'}
                             </span>
                           )}
