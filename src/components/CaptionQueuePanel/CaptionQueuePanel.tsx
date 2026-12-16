@@ -60,10 +60,6 @@ export function CaptionQueuePanel({
   const [draggedVideoId, setDraggedVideoId] = useState<string | null>(null);
   const [dragOverVideoId, setDragOverVideoId] = useState<string | null>(null);
 
-  if (queue.length === 0 && !isOpen) {
-    return null;
-  }
-
   const activeItem = queue.find((item) => item.status === 'processing') ?? null;
   const activePreset = activeItem?.modelPreset ?? modelPreset;
   const waitingCount = queue.filter((item) => item.status === 'waiting').length;
@@ -445,62 +441,79 @@ export function CaptionQueuePanel({
         </div>
       )}
 
-      {/* Compact floating bar when queue has items */}
-      {queue.length > 0 && (
-        <div className="flex items-center gap-2 rounded-full border border-base-700 bg-neutral-900/95 px-3 py-1.5 text-xs shadow-card backdrop-blur-md">
-          <button
-            type="button"
-            onClick={() => onOpenChange(!isOpen)}
-            className="flex items-center gap-2 text-neutral-100 transition hover:text-white"
-          >
-            {isRunning ? (
-              <span className="h-2.5 w-2.5 animate-spin rounded-full border-2 border-emerald-400/40 border-t-emerald-300" />
-            ) : (
-              <span
-                className={`h-2 w-2 rounded-full ${
-                  waitingCount > 0 ? 'bg-amber-400' : 'bg-emerald-400'
-                }`}
-              />
-            )}
-            <span className="max-w-[200px] truncate tabular-nums">
-              {modelProgress
-                ? `Loading AI ${modelProgress.progress}%`
-                : activeItem
-                  ? `${activeItem.name} (${activeItem.progressPct}%)`
-                  : waitingCount > 0
-                    ? `Sub Queue · ${waitingCount} waiting`
-                    : `Sub Queue · ${doneCount} done`}
-            </span>
-          </button>
-
+      {/* Pinned bottom-right Sub Queue pill */}
+      <div
+        className={`flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs shadow-card backdrop-blur-md transition ${
+          isRunning || waitingCount > 0 || error
+            ? 'border-base-700 bg-neutral-900/95'
+            : 'border-base-700 bg-base-900/90 hover:border-neutral-500'
+        }`}
+      >
+        <button
+          type="button"
+          onClick={() => onOpenChange(!isOpen)}
+          title="Manage subtitle generation queue & order"
+          className="flex items-center gap-2 text-neutral-100 transition hover:text-white"
+        >
           {isRunning ? (
-            <button
-              type="button"
-              onClick={onPause}
-              className="rounded-full bg-white/10 px-2 py-0.5 text-[11px] font-medium text-neutral-200 transition hover:bg-white/20"
-            >
-              Pause
-            </button>
-          ) : waitingCount > 0 ? (
-            <button
-              type="button"
-              onClick={onStart}
-              className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[11px] font-medium text-emerald-200 transition hover:bg-emerald-500/30"
-            >
-              Start
-            </button>
-          ) : null}
+            <span className="h-2.5 w-2.5 animate-spin rounded-full border-2 border-emerald-400/40 border-t-emerald-300" />
+          ) : (
+            <span
+              className={`h-2 w-2 rounded-full ${
+                error
+                  ? 'bg-red-400'
+                  : waitingCount > 0
+                    ? 'bg-amber-400'
+                    : doneCount > 0
+                      ? 'bg-emerald-400'
+                      : 'bg-neutral-500'
+              }`}
+            />
+          )}
+          <span className="max-w-[220px] truncate tabular-nums font-medium">
+            {modelProgress
+              ? `Loading AI (${modelProgress.stage === 'asr' ? activePreset : 'EN→VI'}) ${modelProgress.progress}%`
+              : activeItem
+                ? `${activeItem.name} (${activeItem.progressPct}%)`
+                : waitingCount > 0
+                  ? `Sub Queue · ${waitingCount} waiting`
+                  : queue.length > 0
+                    ? `Sub Queue · ${doneCount} done`
+                    : 'Sub Queue (0)'}
+          </span>
+        </button>
 
-          <button
-            type="button"
-            onClick={() => onOpenChange(!isOpen)}
-            aria-label={isOpen ? 'Hide queue details' : 'Manage subtitle queue'}
-            className="rounded-full bg-white/10 px-2 py-0.5 text-[11px] text-neutral-300 transition hover:bg-white/20 hover:text-white"
-          >
-            {isOpen ? 'Hide' : `Manage (${queue.length})`}
-          </button>
-        </div>
-      )}
+        {queue.length > 0 && (
+          <>
+            {isRunning ? (
+              <button
+                type="button"
+                onClick={onPause}
+                className="rounded-full bg-white/10 px-2 py-0.5 text-[11px] font-medium text-neutral-200 transition hover:bg-white/20"
+              >
+                Pause
+              </button>
+            ) : waitingCount > 0 ? (
+              <button
+                type="button"
+                onClick={onStart}
+                className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[11px] font-medium text-emerald-200 transition hover:bg-emerald-500/30"
+              >
+                Start
+              </button>
+            ) : null}
+
+            <button
+              type="button"
+              onClick={() => onOpenChange(!isOpen)}
+              aria-label={isOpen ? 'Hide queue details' : 'Manage subtitle queue'}
+              className="rounded-full bg-white/10 px-2 py-0.5 text-[11px] text-neutral-300 transition hover:bg-white/20 hover:text-white"
+            >
+              {isOpen ? 'Hide' : `Manage (${queue.length})`}
+            </button>
+          </>
+        )}
+      </div>
     </div>
   );
 }

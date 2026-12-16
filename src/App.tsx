@@ -749,60 +749,9 @@ export default function App() {
 
                   {library.videos.length > 0 ? (
                     <div>
-                      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                        <h2 className="text-sm font-medium text-neutral-400">
-                          Videos ({library.videos.length})
-                        </h2>
-
-                        <div className="flex flex-wrap items-center gap-2">
-                          {captionPreloader.preloadState.error && (
-                            <span className="max-w-xs truncate text-xs text-red-400">
-                              {captionPreloader.preloadState.error}
-                            </span>
-                          )}
-
-                          <button
-                            type="button"
-                            onClick={() => setQueuePanelOpen((prev) => !prev)}
-                            title="Manage subtitle generation queue & order"
-                            className={`flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition ${
-                              queuePanelOpen || captionPreloader.queue.length > 0
-                                ? 'border-amber-500/35 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20'
-                                : 'border-base-700 bg-base-800 text-neutral-300 hover:border-neutral-400 hover:bg-base-700 hover:text-white'
-                            }`}
-                          >
-                            <span>Sub Queue</span>
-                            <span className="tabular-nums text-[11px] opacity-80">
-                              ({captionPreloader.queue.length})
-                            </span>
-                          </button>
-
-                          {captionPreloader.preloadState.isRunning && (
-                            <div className="flex items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-xs text-emerald-200">
-                              <span className="h-2.5 w-2.5 animate-spin rounded-full border-2 border-emerald-400/40 border-t-emerald-300" />
-                              <span className="max-w-[260px] truncate tabular-nums">
-                                {captionPreloader.modelProgress
-                                  ? `Loading AI (${
-                                      captionPreloader.modelProgress.stage === 'asr'
-                                        ? (captionPreloader.queue.find((q) => q.status === 'processing')
-                                            ?.modelPreset ?? captionSettings.modelPreset)
-                                        : 'EN→VI'
-                                    }) ${captionPreloader.modelProgress.progress}%`
-                                  : captionPreloader.preloadState.currentVideoName
-                                    ? `${captionPreloader.preloadState.completedVideos + 1}/${captionPreloader.preloadState.totalVideos} · ${captionPreloader.preloadState.currentVideoName} (${captionPreloader.preloadState.currentVideoPct}%)`
-                                    : 'Preparing...'}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={captionPreloader.stopPreload}
-                                className="rounded-full bg-white/15 px-2 py-0.5 text-[11px] font-medium text-white transition hover:bg-white/25"
-                              >
-                                Pause
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      </div>
+                      <h2 className="mb-3 text-sm font-medium text-neutral-400">
+                        Videos ({library.videos.length})
+                      </h2>
                       <VideoGrid
                         videos={library.videos}
                         activeVideoId={activeVideo?.id ?? null}
@@ -872,28 +821,30 @@ export default function App() {
         onCancel={() => setPendingSubtitleAction(null)}
       />
 
-      <CaptionQueuePanel
-        isOpen={queuePanelOpen}
-        onOpenChange={setQueuePanelOpen}
-        queue={captionPreloader.queue}
-        summaries={captionPreloader.summaries}
-        isRunning={captionPreloader.isQueueRunning}
-        modelPreset={captionSettings.modelPreset}
-        numBeams={captionSettings.numBeams}
-        translatorEngine={captionSettings.translatorEngine}
-        modelProgress={captionPreloader.modelProgress}
-        error={captionPreloader.preloadState.error}
-        isWasmFallback={captionPreloader.isWasmFallback}
-        onUpdateItemQuality={captionPreloader.updateQueueItemQuality}
-        onStart={captionPreloader.startQueue}
-        onPause={captionPreloader.pauseQueue}
-        onMoveItem={captionPreloader.moveQueueItem}
-        onReorder={captionPreloader.reorderQueue}
-        onRemoveItem={captionPreloader.removeFromQueue}
-        onRetryItem={captionPreloader.retryQueueItem}
-        onClearFinished={captionPreloader.clearFinishedFromQueue}
-        onClearAll={captionPreloader.clearQueue}
-      />
+      {!showFolderPicker && currentPage === 'library' && (
+        <CaptionQueuePanel
+          isOpen={queuePanelOpen}
+          onOpenChange={setQueuePanelOpen}
+          queue={captionPreloader.queue}
+          summaries={captionPreloader.summaries}
+          isRunning={captionPreloader.isQueueRunning}
+          modelPreset={captionSettings.modelPreset}
+          numBeams={captionSettings.numBeams}
+          translatorEngine={captionSettings.translatorEngine}
+          modelProgress={captionPreloader.modelProgress}
+          error={captionPreloader.preloadState.error}
+          isWasmFallback={captionPreloader.isWasmFallback}
+          onUpdateItemQuality={captionPreloader.updateQueueItemQuality}
+          onStart={captionPreloader.startQueue}
+          onPause={captionPreloader.pauseQueue}
+          onMoveItem={captionPreloader.moveQueueItem}
+          onReorder={captionPreloader.reorderQueue}
+          onRemoveItem={captionPreloader.removeFromQueue}
+          onRetryItem={captionPreloader.retryQueueItem}
+          onClearFinished={captionPreloader.clearFinishedFromQueue}
+          onClearAll={captionPreloader.clearQueue}
+        />
+      )}
     </div>
   );
 }
