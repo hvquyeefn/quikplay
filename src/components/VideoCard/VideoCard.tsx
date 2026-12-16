@@ -35,9 +35,19 @@ interface VideoCardProps {
   onSelectCaptionTrack: (videoId: string, trackId: string) => void;
   onResetCaptions: (
     video: LibraryVideo,
-    options?: { quality?: CaptionGenerationConfig; trackId?: string },
+    options?: {
+      quality?: CaptionGenerationConfig;
+      trackId?: string;
+      trackLabel?: string;
+      cuesCount?: number;
+    },
   ) => void;
-  onDeleteCaptions: (videoId: string, trackId?: string) => void;
+  onDeleteCaptions: (
+    videoId: string,
+    trackId?: string,
+    trackLabel?: string,
+    cuesCount?: number,
+  ) => void;
 }
 
 export function VideoCard({
@@ -614,6 +624,8 @@ export function VideoCard({
                                 setMenuOpen(false);
                                 onResetCaptions(video, {
                                   trackId: track.trackId,
+                                  trackLabel: track.label,
+                                  cuesCount: track.cuesCount,
                                   quality: {
                                     modelPreset: track.modelPreset,
                                     numBeams: track.numBeams,
@@ -630,7 +642,13 @@ export function VideoCard({
                             <button
                               type="button"
                               onClick={() => {
-                                onDeleteCaptions(video.id, track.trackId);
+                                setMenuOpen(false);
+                                onDeleteCaptions(
+                                  video.id,
+                                  track.trackId,
+                                  track.label,
+                                  track.cuesCount,
+                                );
                               }}
                               title={`Delete ${track.label}`}
                               aria-label={`Delete ${track.label} subtitle`}

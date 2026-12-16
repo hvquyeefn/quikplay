@@ -4,6 +4,7 @@ import { normalizePlaybackRate, normalizeSeekSeconds } from './components/SpeedP
 import { EmptyLibraryState, FolderPicker, ScanningState } from './components/FolderPicker/FolderPicker';
 import { FolderBreadcrumbs, FolderGrid } from './components/FolderBrowser/FolderBrowser';
 import { DeleteVideoModal } from './components/DeleteVideoModal/DeleteVideoModal';
+import { ConfirmSubtitleActionModal } from './components/ConfirmSubtitleActionModal/ConfirmSubtitleActionModal';
 import { CaptionQueuePanel } from './components/CaptionQueuePanel/CaptionQueuePanel';
 import { ShortcutsPage } from './components/ShortcutsPage/ShortcutsPage';
 import { VideoGrid } from './components/VideoGrid/VideoGrid';
@@ -156,6 +157,14 @@ export default function App() {
   const [pendingDeleteVideo, setPendingDeleteVideo] = useState<LibraryVideo | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [pendingSubtitleAction, setPendingSubtitleAction] = useState<{
+    type: 'delete' | 'reset';
+    video: LibraryVideo;
+    trackId?: string;
+    trackLabel: string;
+    cuesCount?: number;
+    quality?: CaptionGenerationConfig;
+  } | null>(null);
   const [currentPage, setCurrentPage] = useState<AppPage>(getInitialPage);
   const [shortcuts, setShortcuts] = useState<ShortcutMap>(loadShortcuts);
   const [captionSettings, setCaptionSettings] = useState<CaptionSettings>(loadCaptionSettings);
@@ -401,7 +410,8 @@ export default function App() {
 
   const handleDeleteCaptionsForVideo = useCallback(
     async (videoId: string, trackId?: string) => {
-      if (!trackId && activeVideo?.id === videoId && captionSettings.enabled) {
+      const remainingCount = captionPreloader.summaries[videoId]?.tracks.length ?? 0;
+      if ((!trackId || remainingCount <= 1) && activeVideo?.id === videoId && captionSettings.enabled) {
         setCaptionSettings((prev) => ({ ...prev, enabled: false }));
       }
       await captionPreloader.deleteCaptionsForVideo(videoId, trackId);
@@ -421,6 +431,60 @@ export default function App() {
     },
     [captionPreloader],
   );
+
+  const handleRequestResetCaptions = useCallback(
+    (
+      video: LibraryVideo,
+      options?: {
+        quality?: CaptionGenerationConfig;
+        trackId?: string;
+        trackLabel?: string;
+        cuesCount?: number;
+      },
+    ) => {
+      setPendingSubtitleAction({
+        type: 'reset',
+        video,
+        trackId: options?.trackId,
+        trackLabel: options?.trackLabel ?? options?.quality?.modelPreset ?? captionSettings.modelPreset,
+        cuesCount: options?.cuesCount,
+        quality: options?.quality,
+      });
+    },
+    [captionSettings.modelPreset],
+  );
+
+  const handleRequestDeleteCaptions = useCallback(
+    (videoId: string, trackId?: string, trackLabel?: string, cuesCount?: number) => {
+      const video = library.allVideos.find((v) => v.id === videoId);
+      if (!video) return;
+      const summaryTrack = trackId
+        ? captionPreloader.summaries[videoId]?.tracks.find((t) => t.trackId === trackId)
+        : undefined;
+      setPendingSubtitleAction({
+        type: 'delete',
+        video,
+        trackId,
+        trackLabel: trackLabel ?? summaryTrack?.label ?? 'Subtitle',
+        cuesCount: cuesCount ?? summaryTrack?.cuesCount,
+      });
+    },
+    [library.allVideos, captionPreloader.summaries],
+  );
+
+  const handleConfirmSubtitleAction = useCallback(() => {
+    if (!pendingSubtitleAction) return;
+    const action = pendingSubtitleAction;
+    setPendingSubtitleAction(null);
+    if (action.type === 'reset') {
+      void handleResetCaptionsForVideo(action.video, {
+        trackId: action.trackId,
+        quality: action.quality,
+      });
+    } else {
+      void handleDeleteCaptionsForVideo(action.video.id, action.trackId);
+    }
+  }, [pendingSubtitleAction, handleResetCaptionsForVideo, handleDeleteCaptionsForVideo]);
 
   const handleResetProgress = useCallback(
     async (videoId: string) => {
@@ -782,12 +846,8 @@ export default function App() {
                         onSelectCaptionTrack={(videoId, trackId) => {
                           void captionPreloader.selectCaptionTrackForVideo(videoId, trackId);
                         }}
-                        onResetCaptions={(v, options) => {
-                          void handleResetCaptionsForVideo(v, options);
-                        }}
-                        onDeleteCaptions={(videoId, trackId) => {
-                          void handleDeleteCaptionsForVideo(videoId, trackId);
-                        }}
+                        onResetCaptions={handleRequestResetCaptions}
+                        onDeleteCaptions={handleRequestDeleteCaptions}
                       />
                     </div>
                   ) : library.subfolders.length === 0 ? (
@@ -819,6 +879,21 @@ export default function App() {
         error={deleteError}
         onConfirm={handleConfirmDelete}
         onCancel={handleCancelDelete}
+      />
+
+      <ConfirmSubtitleActionModal
+        action={
+          pendingSubtitleAction
+            ? {
+                type: pendingSubtitleAction.type,
+                videoName: pendingSubtitleAction.video.name,
+                trackLabel: pendingSubtitleAction.trackLabel,
+                cuesCount: pendingSubtitleAction.cuesCount,
+              }
+            : null
+        }
+        onConfirm={handleConfirmSubtitleAction}
+        onCancel={() => setPendingSubtitleAction(null)}
       />
 
       <CaptionQueuePanel

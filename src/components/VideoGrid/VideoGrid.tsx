@@ -20,9 +20,19 @@ interface VideoGridProps {
   onSelectCaptionTrack: (videoId: string, trackId: string) => void;
   onResetCaptions: (
     video: LibraryVideo,
-    options?: { quality?: CaptionGenerationConfig; trackId?: string },
+    options?: {
+      quality?: CaptionGenerationConfig;
+      trackId?: string;
+      trackLabel?: string;
+      cuesCount?: number;
+    },
   ) => void;
-  onDeleteCaptions: (videoId: string, trackId?: string) => void;
+  onDeleteCaptions: (
+    videoId: string,
+    trackId?: string,
+    trackLabel?: string,
+    cuesCount?: number,
+  ) => void;
 }
 
 export function VideoGrid({
