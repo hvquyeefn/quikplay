@@ -554,7 +554,7 @@ export function VideoPlayer({
                 displayMode={captionSettings.displayMode}
                 fontSize={captionSettings.fontSize}
                 activeCue={captions.activeCue}
-                error={captions.error}
+                error={null}
                 isFullscreen={isFullscreen}
                 showFsControls={showFsControls}
                 isPipActive={isPipActive}
