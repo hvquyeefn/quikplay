@@ -544,7 +544,9 @@ export function VideoCard({
                                       isDefault ? 'text-emerald-300' : 'text-neutral-400'
                                     }`}
                                   >
-                                    {profile.modelPreset.replace('large-v3-', '')} · {profile.numBeams}x
+                                    {profile.modelPreset === 'mlx-large-v3'
+                                      ? 'mlx-v3 + Demucs'
+                                      : `${profile.modelPreset.replace('large-v3-', '')} · ${profile.numBeams}x`}
                                     {profile.translatorEngine === 'ollama' ? ' · Ollama' : ''}
                                   </span>
                                 </button>

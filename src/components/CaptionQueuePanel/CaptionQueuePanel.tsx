@@ -12,6 +12,14 @@ import {
 } from '../../types/captions';
 import { getCaptionTrackId } from '../../utils/captionTracks';
 import {
+  checkMlxAsrStatus,
+  DEFAULT_MLX_ASR_CONFIG,
+  startMlxAsrServer,
+  stopMlxAsrServer,
+  type MlxAsrConfig,
+  type MlxAsrStatus,
+} from '../../services/mlxAsrService';
+import {
   checkOllamaConnection,
   DEFAULT_OLLAMA_CONFIG,
   normalizeOllamaUrl,
@@ -32,6 +40,8 @@ interface CaptionQueuePanelProps {
   translatorEngine?: TranslatorEngine;
   ollamaConfig?: OllamaConfig;
   onOllamaConfigChange?: (config: OllamaConfig) => void;
+  mlxConfig?: MlxAsrConfig;
+  onMlxConfigChange?: (config: MlxAsrConfig) => void;
   modelProgress: CaptionModelProgress | null;
   error: string | null;
   isWasmFallback?: boolean;
@@ -57,6 +67,8 @@ export function CaptionQueuePanel({
   translatorEngine = 'gemma-3-1b',
   ollamaConfig = DEFAULT_OLLAMA_CONFIG,
   onOllamaConfigChange,
+  mlxConfig = DEFAULT_MLX_ASR_CONFIG,
+  onMlxConfigChange,
   modelProgress,
   error,
   isWasmFallback = false,
@@ -78,7 +90,14 @@ export function CaptionQueuePanel({
   const [togglingOllama, setTogglingOllama] = useState<'starting' | 'stopping' | null>(null);
   const [ollamaActionError, setOllamaActionError] = useState<string | null>(null);
 
+  const [mlxStatus, setMlxStatus] = useState<MlxAsrStatus | null>(null);
+  const [checkingMlx, setCheckingMlx] = useState(false);
+  const [togglingMlx, setTogglingMlx] = useState<'starting' | 'stopping' | null>(null);
+  const [mlxActionError, setMlxActionError] = useState<string | null>(null);
+
   const hasOllamaQueueItem = queue.some((item) => item.translatorEngine === 'ollama');
+  const hasMlxQueueItem = queue.some((item) => item.modelPreset === 'mlx-large-v3');
+  const showLocalAiPanel = ollamaOpen || hasOllamaQueueItem || hasMlxQueueItem;
 
   const handleCheckOllama = useCallback(async () => {
     setCheckingOllama(true);
@@ -89,6 +108,16 @@ export function CaptionQueuePanel({
       setCheckingOllama(false);
     }
   }, [ollamaConfig]);
+
+  const handleCheckMlx = useCallback(async () => {
+    setCheckingMlx(true);
+    try {
+      const nextStatus = await checkMlxAsrStatus(mlxConfig);
+      setMlxStatus(nextStatus);
+    } finally {
+      setCheckingMlx(false);
+    }
+  }, [mlxConfig]);
 
   const handleStartOllama = useCallback(async () => {
     setTogglingOllama('starting');
@@ -124,11 +153,46 @@ export function CaptionQueuePanel({
     }
   }, [ollamaConfig]);
 
-  useEffect(() => {
-    if (isOpen && (ollamaOpen || hasOllamaQueueItem)) {
-      void handleCheckOllama();
+  const handleStartMlx = useCallback(async () => {
+    setTogglingMlx('starting');
+    setMlxActionError(null);
+    try {
+      const res = await startMlxAsrServer(mlxConfig);
+      if (!res.ok) {
+        setMlxActionError(res.error || 'Failed to start MLX ASR');
+      }
+      const nextStatus = await checkMlxAsrStatus(mlxConfig);
+      setMlxStatus(nextStatus);
+    } catch (err) {
+      setMlxActionError(err instanceof Error ? err.message : 'Failed to start MLX ASR');
+    } finally {
+      setTogglingMlx(null);
     }
-  }, [handleCheckOllama, hasOllamaQueueItem, isOpen, ollamaOpen]);
+  }, [mlxConfig]);
+
+  const handleStopMlx = useCallback(async () => {
+    setTogglingMlx('stopping');
+    setMlxActionError(null);
+    try {
+      const res = await stopMlxAsrServer(mlxConfig);
+      if (!res.ok) {
+        setMlxActionError(res.error || 'Failed to stop MLX ASR');
+      }
+      const nextStatus = await checkMlxAsrStatus(mlxConfig);
+      setMlxStatus(nextStatus);
+    } catch (err) {
+      setMlxActionError(err instanceof Error ? err.message : 'Failed to stop MLX ASR');
+    } finally {
+      setTogglingMlx(null);
+    }
+  }, [mlxConfig]);
+
+  useEffect(() => {
+    if (isOpen && showLocalAiPanel) {
+      void handleCheckOllama();
+      void handleCheckMlx();
+    }
+  }, [handleCheckMlx, handleCheckOllama, isOpen, showLocalAiPanel]);
 
   const activeItem = queue.find((item) => item.status === 'processing') ?? null;
   const activePreset = activeItem?.modelPreset ?? modelPreset;
@@ -245,20 +309,122 @@ export function CaptionQueuePanel({
               <button
                 type="button"
                 onClick={() => setOllamaOpen((prev) => !prev)}
-                title="Configure Local Ollama offline AI translation"
-                className={`rounded-lg px-2 py-1 text-[11px] transition ${
-                  ollamaOpen || hasOllamaQueueItem
+                title="Manage Local AI servers (MLX Whisper Large-v3 & Ollama)"
+                className={`flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] transition ${
+                  showLocalAiPanel
                     ? 'bg-white/15 text-neutral-100'
                     : 'text-neutral-400 hover:bg-white/10 hover:text-neutral-200'
                 }`}
               >
-                Ollama
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    ollamaStatus?.ok || mlxStatus?.ok ? 'bg-emerald-400' : 'bg-neutral-500'
+                  }`}
+                />
+                <span>Local AI</span>
               </button>
             </div>
           </div>
 
-          {(ollamaOpen || hasOllamaQueueItem) && (
-            <div className="flex flex-col gap-1.5 border-b border-base-800 bg-base-950/70 px-3.5 py-2 text-[11px]">
+          {showLocalAiPanel && (
+            <div className="flex flex-col gap-2 border-b border-base-800 bg-base-950/70 px-3.5 py-2 text-[11px]">
+              {/* MLX Whisper Large-v3 + Demucs section */}
+              <div className="flex flex-col gap-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-1.5 font-medium text-neutral-200">
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        mlxStatus?.ok ? 'bg-emerald-400' : 'bg-neutral-500'
+                      }`}
+                    />
+                    <span>
+                      MLX ASR (large-v3)
+                      {mlxStatus?.ok
+                        ? mlxStatus.whisperLoaded
+                          ? ' · Ready'
+                          : mlxStatus.loading
+                            ? ' · Loading...'
+                            : ' · Running'
+                        : ' · Stopped'}
+                    </span>
+                  </span>
+                  <div className="flex items-center gap-1">
+                    {mlxStatus?.ok ? (
+                      <button
+                        type="button"
+                        disabled={togglingMlx !== null || checkingMlx}
+                        onClick={() => void handleStopMlx()}
+                        className="rounded bg-red-500/20 px-2 py-0.5 text-[10px] font-medium text-red-200 transition hover:bg-red-500/30 disabled:opacity-50"
+                      >
+                        {togglingMlx === 'stopping' ? 'Stopping...' : 'Stop'}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={togglingMlx !== null || checkingMlx}
+                        onClick={() => void handleStartMlx()}
+                        className="rounded bg-emerald-500/20 px-2 py-0.5 text-[10px] font-medium text-emerald-200 transition hover:bg-emerald-500/30 disabled:opacity-50"
+                      >
+                        {togglingMlx === 'starting' ? 'Starting...' : 'Start'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={checkingMlx || togglingMlx !== null}
+                      onClick={() => void handleCheckMlx()}
+                      className="rounded bg-white/10 px-2 py-0.5 text-[10px] text-neutral-200 transition hover:bg-white/20 disabled:opacity-50"
+                    >
+                      {checkingMlx ? '...' : 'Refresh'}
+                    </button>
+                  </div>
+                </div>
+
+                {onMlxConfigChange && (
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="flex cursor-pointer items-center gap-1.5 text-[10px] text-neutral-300">
+                      <input
+                        type="checkbox"
+                        checked={mlxConfig.vocalSeparation}
+                        onChange={(e) =>
+                          onMlxConfigChange({
+                            ...mlxConfig,
+                            vocalSeparation: e.target.checked,
+                          })
+                        }
+                        className="h-3 w-3 accent-emerald-400"
+                      />
+                      <span>Tách giọng Demucs (lọc tiếng ồn)</span>
+                    </label>
+                    <select
+                      aria-label="MLX source audio language"
+                      value={mlxConfig.language}
+                      onChange={(e) =>
+                        onMlxConfigChange({
+                          ...mlxConfig,
+                          language: e.target.value,
+                        })
+                      }
+                      className="rounded border border-white/10 bg-neutral-900 px-1.5 py-0.5 text-[10px] text-neutral-200 outline-none focus:border-emerald-400/50"
+                    >
+                      <option value="auto">Auto (Đa ngôn ngữ)</option>
+                      <option value="en">English</option>
+                      <option value="ja">Japanese</option>
+                      <option value="ko">Korean</option>
+                      <option value="zh">Chinese</option>
+                      <option value="fr">French</option>
+                      <option value="vi">Vietnamese</option>
+                    </select>
+                  </div>
+                )}
+
+                {mlxActionError && (
+                  <p className="text-[10px] leading-snug text-red-300">{mlxActionError}</p>
+                )}
+              </div>
+
+              <div className="border-t border-white/5 pt-1.5" />
+
+              {/* Ollama Local section */}
               <div className="flex items-center justify-between gap-2">
                 <span className="flex items-center gap-1.5 font-medium text-neutral-200">
                   <span
@@ -558,8 +724,11 @@ export function CaptionQueuePanel({
                                         disabled={alreadyDone}
                                         className="bg-neutral-900"
                                       >
-                                        {p.label} ({p.modelPreset === 'large-v3-turbo' ? 'turbo' : p.modelPreset} · {p.numBeams}x)
-                                        {alreadyDone ? ' ✓ Saved' : ''}
+                                        {p.label} (
+                                        {p.modelPreset === 'mlx-large-v3'
+                                          ? 'mlx-v3 + Demucs'
+                                          : `${p.modelPreset === 'large-v3-turbo' ? 'turbo' : p.modelPreset} · ${p.numBeams}x`}
+                                        ){alreadyDone ? ' ✓ Saved' : ''}
                                       </option>
                                     );
                                   })}

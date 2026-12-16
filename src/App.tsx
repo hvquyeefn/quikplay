@@ -16,6 +16,11 @@ import { useVideoPlayer } from './hooks/useVideoPlayer';
 import { useVideoProgress } from './hooks/useVideoProgress';
 import { captionWorkerClient } from './services/captionWorkerClient';
 import {
+  loadMlxAsrConfig,
+  MLX_ASR_CONFIG_KEY,
+  type MlxAsrConfig,
+} from './services/mlxAsrService';
+import {
   loadOllamaConfig,
   OLLAMA_CONFIG_KEY,
   type OllamaConfig,
@@ -65,7 +70,8 @@ function normalizeWhisperPreset(val: unknown): WhisperModelPreset {
     val === 'base.en' ||
     val === 'small.en' ||
     val === 'distil-small.en' ||
-    val === 'large-v3-turbo'
+    val === 'large-v3-turbo' ||
+    val === 'mlx-large-v3'
     ? val
     : MAX_WHISPER_MODEL;
 }
@@ -180,6 +186,7 @@ export default function App() {
   const [shortcuts, setShortcuts] = useState<ShortcutMap>(loadShortcuts);
   const [captionSettings, setCaptionSettings] = useState<CaptionSettings>(loadCaptionSettings);
   const [ollamaConfig, setOllamaConfig] = useState<OllamaConfig>(() => loadOllamaConfig());
+  const [mlxConfig, setMlxConfig] = useState<MlxAsrConfig>(() => loadMlxAsrConfig());
   const [queuePanelOpen, setQueuePanelOpen] = useState(false);
 
   const effectivePlaybackRate = videoPlaybackRateOverride ?? globalPlaybackRate;
@@ -233,6 +240,7 @@ export default function App() {
       setShortcuts(loadShortcuts());
       setCaptionSettings(loadCaptionSettings());
       setOllamaConfig(loadOllamaConfig());
+      setMlxConfig(loadMlxAsrConfig());
     });
   }, []);
 
@@ -268,8 +276,22 @@ export default function App() {
   }, [ollamaConfig]);
 
   useEffect(() => {
+    captionWorkerClient.setMlxAsrConfig(mlxConfig);
+    if (!prefsInitializedRef.current || skipNextPrefSyncRef.current) return;
+    saveSyncedPref(MLX_ASR_CONFIG_KEY, JSON.stringify(mlxConfig));
+  }, [mlxConfig]);
+
+  useEffect(() => {
     skipNextPrefSyncRef.current = false;
-  }, [sizeSetting, seekSeconds, globalPlaybackRate, shortcuts, captionSettings, ollamaConfig]);
+  }, [
+    sizeSetting,
+    seekSeconds,
+    globalPlaybackRate,
+    shortcuts,
+    captionSettings,
+    ollamaConfig,
+    mlxConfig,
+  ]);
 
   useEffect(() => {
     prefsInitializedRef.current = true;
@@ -839,6 +861,8 @@ export default function App() {
           translatorEngine={captionSettings.translatorEngine}
           ollamaConfig={ollamaConfig}
           onOllamaConfigChange={setOllamaConfig}
+          mlxConfig={mlxConfig}
+          onMlxConfigChange={setMlxConfig}
           modelProgress={captionPreloader.modelProgress}
           error={captionPreloader.preloadState.error}
           isWasmFallback={captionPreloader.isWasmFallback}
