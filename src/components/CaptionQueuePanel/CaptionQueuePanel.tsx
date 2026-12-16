@@ -1,16 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
-import {
-  CAPTION_QUALITY_PROFILES,
-  matchCaptionQualityProfile,
-  type CaptionBeamSize,
-  type CaptionGenerationConfig,
-  type CaptionModelProgress,
-  type CaptionQueueItem,
-  type TranslatorEngine,
-  type VideoCaptionSummary,
-  type WhisperModelPreset,
+import type {
+  CaptionBeamSize,
+  CaptionGenerationConfig,
+  CaptionModelProgress,
+  CaptionQueueItem,
+  TranslatorEngine,
+  VideoCaptionSummary,
+  WhisperModelPreset,
 } from '../../types/captions';
-import { getCaptionTrackId } from '../../utils/captionTracks';
 import {
   checkMlxAsrStatus,
   DEFAULT_MLX_ASR_CONFIG,
@@ -95,9 +92,7 @@ export function CaptionQueuePanel({
   const [togglingMlx, setTogglingMlx] = useState<'starting' | 'stopping' | null>(null);
   const [mlxActionError, setMlxActionError] = useState<string | null>(null);
 
-  const hasOllamaQueueItem = queue.some((item) => item.translatorEngine === 'ollama');
-  const hasMlxQueueItem = queue.some((item) => item.modelPreset === 'mlx-large-v3');
-  const showLocalAiPanel = ollamaOpen || hasOllamaQueueItem || hasMlxQueueItem;
+  const showLocalAiPanel = ollamaOpen || queue.length > 0;
 
   const handleCheckOllama = useCallback(async () => {
     setCheckingOllama(true);
@@ -224,9 +219,9 @@ export function CaptionQueuePanel({
               <h3 className="truncate text-xs font-semibold text-neutral-100">
                 Sub Queue ({queue.length})
               </h3>
-              {isRunning && activeItem?.modelPreset && (
+              {isRunning && (
                 <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-medium text-neutral-300">
-                  {activeItem.modelPreset}
+                  Local AI
                 </span>
               )}
             </div>
@@ -255,12 +250,6 @@ export function CaptionQueuePanel({
           {error && (
             <div className="border-b border-base-800 bg-red-500/10 px-3.5 py-1.5 text-[11px] text-red-300">
               {error}
-            </div>
-          )}
-
-          {isWasmFallback && (
-            <div className="border-b border-base-800 bg-amber-500/10 px-3.5 py-1.5 text-[11px] text-amber-200">
-              Running on CPU (WASM) — WebGPU unavailable or out of VRAM; speed will be slower.
             </div>
           )}
 
@@ -672,79 +661,9 @@ export function CaptionQueuePanel({
                               {item.error || 'Error'}
                             </span>
                           )}
-                          {(() => {
-                            const itemPreset = item.modelPreset ?? modelPreset;
-                            const itemBeams = item.numBeams ?? numBeams;
-                            const itemTranslator = item.translatorEngine ?? translatorEngine;
-                            const profileId = matchCaptionQualityProfile({
-                              modelPreset: itemPreset,
-                              numBeams: itemBeams,
-                              translatorEngine: itemTranslator,
-                            });
-                            const profileLabel =
-                              CAPTION_QUALITY_PROFILES.find((p) => p.id === profileId)?.label ??
-                              itemPreset;
-
-                            if ((isWaiting || isError) && onUpdateItemQuality) {
-                              return (
-                                <select
-                                  aria-label={`Subtitle quality for ${item.name}`}
-                                  value={profileId}
-                                  onClick={(e) => e.stopPropagation()}
-                                  onChange={(e) => {
-                                    const picked = CAPTION_QUALITY_PROFILES.find(
-                                      (p) => p.id === e.target.value,
-                                    );
-                                    if (!picked) return;
-                                    onUpdateItemQuality(item.videoId, {
-                                      modelPreset: picked.modelPreset,
-                                      numBeams: picked.numBeams,
-                                      translatorEngine: picked.translatorEngine,
-                                    });
-                                  }}
-                                  title={`${itemPreset} · Beam ${itemBeams}x · ${itemTranslator}`}
-                                  className="cursor-pointer rounded bg-white/10 px-1.5 py-0.5 text-[9px] font-medium text-neutral-200 outline-none transition hover:bg-white/15"
-                                >
-                                  {profileId === 'custom' && (
-                                    <option value="custom" className="bg-neutral-900">
-                                      Custom ({itemPreset})
-                                    </option>
-                                  )}
-                                  {CAPTION_QUALITY_PROFILES.map((p) => {
-                                    const pTrackId = getCaptionTrackId(p);
-                                    const alreadyDone = Boolean(
-                                      summaries?.[item.videoId]?.tracks.some(
-                                        (t) => t.trackId === pTrackId && t.completed,
-                                      ),
-                                    );
-                                    return (
-                                      <option
-                                        key={p.id}
-                                        value={p.id}
-                                        disabled={alreadyDone}
-                                        className="bg-neutral-900"
-                                      >
-                                        {p.label} (
-                                        {p.modelPreset === 'mlx-large-v3'
-                                          ? 'mlx-v3 + Demucs'
-                                          : `${p.modelPreset === 'large-v3-turbo' ? 'turbo' : p.modelPreset} · ${p.numBeams}x`}
-                                        ){alreadyDone ? ' ✓ Saved' : ''}
-                                      </option>
-                                    );
-                                  })}
-                                </select>
-                              );
-                            }
-
-                            return (
-                              <span
-                                title={`${itemPreset} · Beam ${itemBeams}x · ${itemTranslator}`}
-                                className="rounded bg-white/10 px-1.5 py-0.5 text-[9px] font-medium text-neutral-300"
-                              >
-                                {profileLabel}
-                              </span>
-                            );
-                          })()}
+                          <span className="rounded bg-white/10 px-1.5 py-0.5 text-[9px] font-medium text-neutral-300">
+                            Local AI
+                          </span>
                           {folderHint && (
                             <span className="truncate text-neutral-500">· {folderHint}</span>
                           )}

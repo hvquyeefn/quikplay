@@ -65,30 +65,16 @@ const DEFAULT_CAPTION_SETTINGS: CaptionSettings = {
   translatorEngine: MAX_TRANSLATOR_ENGINE,
 };
 
-function normalizeWhisperPreset(val: unknown): WhisperModelPreset {
-  return val === 'tiny.en' ||
-    val === 'base.en' ||
-    val === 'small.en' ||
-    val === 'distil-small.en' ||
-    val === 'large-v3-turbo' ||
-    val === 'mlx-large-v3'
-    ? val
-    : MAX_WHISPER_MODEL;
+function normalizeWhisperPreset(_val: unknown): WhisperModelPreset {
+  return MAX_WHISPER_MODEL;
 }
 
-function normalizeBeamSize(val: unknown): CaptionBeamSize {
-  return val === 1 || val === 2 || val === 4 ? val : MAX_BEAM_SIZE;
+function normalizeBeamSize(_val: unknown): CaptionBeamSize {
+  return MAX_BEAM_SIZE;
 }
 
-function normalizeTranslatorEngine(val: unknown): TranslatorEngine {
-  return val === 'opus-mt' ||
-    val === 'nllb-600m' ||
-    val === 'qwen-0.5b' ||
-    val === 'qwen-1.5b' ||
-    val === 'gemma-3-1b' ||
-    val === 'ollama'
-    ? val
-    : MAX_TRANSLATOR_ENGINE;
+function normalizeTranslatorEngine(_val: unknown): TranslatorEngine {
+  return MAX_TRANSLATOR_ENGINE;
 }
 
 function loadCaptionSettings(): CaptionSettings {
@@ -787,8 +773,8 @@ export default function App() {
                         queuePositionMap={captionPreloader.queuePositionMap}
                         defaultQuality={{
                           modelPreset: captionSettings.modelPreset,
-                          numBeams: captionSettings.numBeams ?? 4,
-                          translatorEngine: captionSettings.translatorEngine ?? 'gemma-3-1b',
+                          numBeams: captionSettings.numBeams ?? 1,
+                          translatorEngine: captionSettings.translatorEngine ?? 'ollama',
                         }}
                         onSelect={handleSelectVideo}
                         onResetProgress={handleResetProgress}

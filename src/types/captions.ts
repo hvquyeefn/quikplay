@@ -20,11 +20,11 @@ export type TranslatorEngine =
   | 'gemma-3-1b'
   | 'ollama';
 
-export const MAX_WHISPER_MODEL: WhisperModelPreset = 'large-v3-turbo';
-export const MAX_BEAM_SIZE: CaptionBeamSize = 4;
-export const MAX_TRANSLATOR_ENGINE: TranslatorEngine = 'gemma-3-1b';
+export const MAX_WHISPER_MODEL: WhisperModelPreset = 'mlx-large-v3';
+export const MAX_BEAM_SIZE: CaptionBeamSize = 1;
+export const MAX_TRANSLATOR_ENGINE: TranslatorEngine = 'ollama';
 
-export type CaptionQualityProfileId = 'fast' | 'balanced' | 'high' | 'max' | 'ollama' | 'mlx-studio';
+export type CaptionQualityProfileId = 'mlx-studio';
 
 export interface CaptionQualityProfile {
   id: CaptionQualityProfileId;
@@ -37,49 +37,9 @@ export interface CaptionQualityProfile {
 
 export const CAPTION_QUALITY_PROFILES: CaptionQualityProfile[] = [
   {
-    id: 'fast',
-    label: 'Fast',
-    hint: 'base.en · Beam 1x · OPUS-MT (nhẹ, nhanh)',
-    modelPreset: 'base.en',
-    numBeams: 1,
-    translatorEngine: 'opus-mt',
-  },
-  {
-    id: 'balanced',
-    label: 'Balanced',
-    hint: 'distil-small.en · Beam 2x · Gemma 3 1B',
-    modelPreset: 'distil-small.en',
-    numBeams: 2,
-    translatorEngine: 'gemma-3-1b',
-  },
-  {
-    id: 'high',
-    label: 'High',
-    hint: 'large-v3-turbo · Beam 2x · Gemma 3 1B',
-    modelPreset: 'large-v3-turbo',
-    numBeams: 2,
-    translatorEngine: 'gemma-3-1b',
-  },
-  {
-    id: 'max',
-    label: 'Max',
-    hint: 'large-v3-turbo · Beam 4x · Gemma 3 1B',
-    modelPreset: 'large-v3-turbo',
-    numBeams: 4,
-    translatorEngine: 'gemma-3-1b',
-  },
-  {
-    id: 'ollama',
-    label: 'Ollama Local',
-    hint: 'large-v3-turbo · Beam 4x · Ollama Local LLM (Chất lượng VI cao nhất)',
-    modelPreset: 'large-v3-turbo',
-    numBeams: 4,
-    translatorEngine: 'ollama',
-  },
-  {
     id: 'mlx-studio',
-    label: 'Studio MLX',
-    hint: 'mlx-large-v3 (đa ngữ) + Tách giọng Demucs · Ollama Local (Cao cấp nhất)',
+    label: 'Local AI',
+    hint: 'MLX large-v3 (đa ngữ) + Tách giọng Demucs · Ollama',
     modelPreset: 'mlx-large-v3',
     numBeams: 1,
     translatorEngine: 'ollama',

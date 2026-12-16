@@ -91,11 +91,9 @@ function normalizeRestoredItems(rawItems: unknown): CaptionQueueItem[] {
         typeof obj.progressPct === 'number' && Number.isFinite(obj.progressPct)
           ? Math.min(100, Math.max(0, obj.progressPct))
           : 0,
-      ...(isValidWhisperPreset(obj.modelPreset) ? { modelPreset: obj.modelPreset } : {}),
-      ...(isValidBeamSize(obj.numBeams) ? { numBeams: obj.numBeams } : {}),
-      ...(isValidTranslatorEngine(obj.translatorEngine)
-        ? { translatorEngine: obj.translatorEngine }
-        : {}),
+      modelPreset: 'mlx-large-v3',
+      numBeams: 1,
+      translatorEngine: 'ollama',
       ...(typeof obj.error === 'string' ? { error: obj.error } : {}),
     });
   }
@@ -147,15 +145,6 @@ export function useFolderCaptionPreloader({
   const [isQueueRunning, setIsQueueRunning] = useState(false);
   const [queueError, setQueueError] = useState<string | null>(null);
   const [modelProgress, setModelProgress] = useState<CaptionModelProgress | null>(null);
-  const [asrBackend, setAsrBackend] = useState<'webgpu' | 'wasm' | 'local' | null>(() =>
-    captionWorkerClient.getBackend(),
-  );
-  const [translatorBackend, setTranslatorBackend] = useState<'webgpu' | 'wasm' | 'local' | null>(() =>
-    captionWorkerClient.getTranslatorBackend(),
-  );
-  const [loadedTranslatorEngine, setLoadedTranslatorEngine] = useState<TranslatorEngine | null>(
-    null,
-  );
 
   const queueRef = useRef<CaptionQueueItem[]>(queue);
   queueRef.current = queue;
@@ -336,15 +325,9 @@ export function useFolderCaptionPreloader({
         setModelProgress(null);
       }
     });
-    const unsubState = captionWorkerClient.subscribeState((state) => {
-      if (state.backend) setAsrBackend(state.backend);
-      if (state.translatorBackend) setTranslatorBackend(state.translatorBackend);
-      if (state.translatorEngine) setLoadedTranslatorEngine(state.translatorEngine);
-    });
     return () => {
       unsubCache();
       unsubProgress();
-      unsubState();
     };
   }, [refreshSummaryForVideo]);
 
@@ -1082,11 +1065,7 @@ export function useFolderCaptionPreloader({
     };
   }, [isQueueRunning, queue, queueError]);
 
-  const isWasmFallback =
-    asrBackend === 'wasm' ||
-    (translatorBackend === 'wasm' &&
-      loadedTranslatorEngine !== null &&
-      loadedTranslatorEngine !== 'opus-mt');
+  const isWasmFallback = false;
 
   return {
     summaries,

@@ -2,7 +2,9 @@ import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { useVideoPreview } from '../../hooks/useVideoPreview';
 import {
   CAPTION_QUALITY_PROFILES,
-  matchCaptionQualityProfile,
+  MAX_BEAM_SIZE,
+  MAX_TRANSLATOR_ENGINE,
+  MAX_WHISPER_MODEL,
   type CaptionGenerationConfig,
   type CaptionQueueItemStatus,
   type VideoCaptionSummary,
@@ -70,7 +72,6 @@ export function VideoCard({
   const isQueued = queueEntry?.status === 'waiting';
   const preloadingPct = queueEntry?.progressPct ?? 0;
   const [menuOpen, setMenuOpen] = useState(false);
-  const [showQualityPicker, setShowQualityPicker] = useState(false);
   const menuContainerRef = useRef<HTMLDivElement>(null);
 
   const preview = useVideoPreview({
@@ -103,7 +104,6 @@ export function VideoCard({
 
   useEffect(() => {
     if (!menuOpen) {
-      setShowQualityPicker(false);
       return;
     }
 
@@ -446,142 +446,54 @@ export function VideoCard({
               ) : (
                 <>
                   {(() => {
-                    const hasCustomOption =
-                      Boolean(defaultQuality) &&
-                      matchCaptionQualityProfile(defaultQuality!) === 'custom';
-                    const customAlreadyDone = hasCustomOption
-                      ? Boolean(
-                          captionSummary?.tracks.find(
-                            (t) => t.trackId === getCaptionTrackId(defaultQuality!) && t.completed,
-                          ),
-                        )
-                      : true;
-                    const anyPresetAvailable =
-                      CAPTION_QUALITY_PROFILES.some(
-                        (profile) =>
-                          !captionSummary?.tracks.some(
-                            (t) => t.trackId === getCaptionTrackId(profile) && t.completed,
-                          ),
-                      ) || !customAlreadyDone;
+                    const localProfile = CAPTION_QUALITY_PROFILES[0];
+                    const localTrackId = getCaptionTrackId(localProfile);
+                    const existingLocalTrack = captionSummary?.tracks.find(
+                      (t) => t.trackId === localTrackId,
+                    );
+                    const isSaved = Boolean(existingLocalTrack?.completed);
 
                     return (
-                      <>
-                        <button
-                          type="button"
-                          role="menuitem"
-                          disabled={!anyPresetAvailable}
-                          onClick={() => setShowQualityPicker((prev) => !prev)}
-                          className={`flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs transition ${
-                            anyPresetAvailable
-                              ? 'text-neutral-200 hover:bg-base-800'
-                              : 'cursor-not-allowed text-neutral-500 opacity-60'
-                          }`}
-                        >
-                          <span className="flex items-center gap-2">
-                            <span aria-hidden="true">{anyPresetAvailable ? '+' : '✓'}</span>
-                            <span>
-                              {anyPresetAvailable ? 'Add to sub queue' : 'All sub options saved'}
-                            </span>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        disabled={isSaved}
+                        title={
+                          isSaved
+                            ? 'Local AI subtitle already saved (use ↺ below to regenerate)'
+                            : existingLocalTrack
+                              ? 'Resume Local AI subtitle generation'
+                              : localProfile.hint
+                        }
+                        onClick={() => {
+                          if (isSaved) return;
+                          setMenuOpen(false);
+                          onEnqueueCaptions(video, {
+                            quality: {
+                              modelPreset: localProfile.modelPreset,
+                              numBeams: localProfile.numBeams,
+                              translatorEngine: localProfile.translatorEngine,
+                            },
+                          });
+                        }}
+                        className={`flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs transition ${
+                          isSaved
+                            ? 'cursor-not-allowed text-neutral-500 opacity-60'
+                            : 'text-neutral-200 hover:bg-base-800'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2">
+                          <span aria-hidden="true">{isSaved ? '✓' : '+'}</span>
+                          <span>
+                            {isSaved
+                              ? 'Local AI sub saved'
+                              : existingLocalTrack
+                                ? 'Resume Local AI sub'
+                                : 'Add to sub queue'}
                           </span>
-                          {anyPresetAvailable && (
-                            <span className="text-[10px] text-neutral-400">
-                              {showQualityPicker ? '▲' : '▾'}
-                            </span>
-                          )}
-                        </button>
-
-                        {showQualityPicker && anyPresetAvailable && (
-                          <div className="mx-2 mb-1 flex flex-col gap-0.5 rounded-lg border border-base-800 bg-base-950/90 p-1">
-                            {CAPTION_QUALITY_PROFILES.map((profile) => {
-                              const isDefault =
-                                defaultQuality &&
-                                matchCaptionQualityProfile(defaultQuality) === profile.id;
-                              const profileTrackId = getCaptionTrackId(profile);
-                              const existingTrack = captionSummary?.tracks.find(
-                                (t) => t.trackId === profileTrackId,
-                              );
-                              const isSaved = Boolean(existingTrack?.completed);
-                              return (
-                                <button
-                                  key={profile.id}
-                                  type="button"
-                                  role="menuitem"
-                                  disabled={isSaved}
-                                  title={
-                                    isSaved
-                                      ? `${profile.label} already exists (use ↺ below to regenerate)`
-                                      : existingTrack
-                                        ? `Resume ${profile.label}`
-                                        : profile.hint
-                                  }
-                                  onClick={() => {
-                                    if (isSaved) return;
-                                    setMenuOpen(false);
-                                    onEnqueueCaptions(video, {
-                                      quality: {
-                                        modelPreset: profile.modelPreset,
-                                        numBeams: profile.numBeams,
-                                        translatorEngine: profile.translatorEngine,
-                                      },
-                                    });
-                                  }}
-                                  className={`flex w-full items-center justify-between rounded px-2 py-1 text-left transition ${
-                                    isSaved
-                                      ? 'cursor-not-allowed opacity-45'
-                                      : 'hover:bg-emerald-500/20'
-                                  }`}
-                                >
-                                  <span className="flex items-center gap-1 text-[11px] font-medium text-neutral-100">
-                                    <span>{profile.label}</span>
-                                    {isSaved ? (
-                                      <span className="text-[9px] text-emerald-400">✓ Saved</span>
-                                    ) : existingTrack ? (
-                                      <span className="text-[9px] text-amber-300">Resume</span>
-                                    ) : null}
-                                  </span>
-                                  <span
-                                    className={`text-[9px] ${
-                                      isDefault ? 'text-emerald-300' : 'text-neutral-400'
-                                    }`}
-                                  >
-                                    {profile.modelPreset === 'mlx-large-v3'
-                                      ? 'mlx-v3 + Demucs'
-                                      : `${profile.modelPreset.replace('large-v3-', '')} · ${profile.numBeams}x`}
-                                    {profile.translatorEngine === 'ollama' ? ' · Ollama' : ''}
-                                  </span>
-                                </button>
-                              );
-                            })}
-                            {hasCustomOption && defaultQuality && (
-                              <button
-                                type="button"
-                                role="menuitem"
-                                disabled={customAlreadyDone}
-                                onClick={() => {
-                                  if (customAlreadyDone) return;
-                                  setMenuOpen(false);
-                                  onEnqueueCaptions(video, { quality: defaultQuality });
-                                }}
-                                className={`flex w-full items-center justify-between rounded px-2 py-1 text-left transition ${
-                                  customAlreadyDone
-                                    ? 'cursor-not-allowed opacity-45'
-                                    : 'hover:bg-emerald-500/20'
-                                }`}
-                              >
-                                <span className="flex items-center gap-1 text-[11px] font-medium text-amber-200">
-                                  <span>Custom</span>
-                                  {customAlreadyDone && (
-                                    <span className="text-[9px] text-emerald-400">✓ Saved</span>
-                                  )}
-                                </span>
-                                <span className="text-[9px] text-neutral-400">
-                                  {defaultQuality.modelPreset} · {defaultQuality.numBeams}x
-                                </span>
-                              </button>
-                            )}
-                          </div>
-                        )}
-                      </>
+                        </span>
+                        <span className="text-[9px] text-emerald-300/80">Local AI</span>
+                      </button>
                     );
                   })()}
                 </>
@@ -632,9 +544,9 @@ export function VideoCard({
                                   trackLabel: track.label,
                                   cuesCount: track.cuesCount,
                                   quality: {
-                                    modelPreset: track.modelPreset,
-                                    numBeams: track.numBeams,
-                                    translatorEngine: track.translatorEngine,
+                                    modelPreset: MAX_WHISPER_MODEL,
+                                    numBeams: MAX_BEAM_SIZE,
+                                    translatorEngine: MAX_TRANSLATOR_ENGINE,
                                   },
                                 });
                               }}
