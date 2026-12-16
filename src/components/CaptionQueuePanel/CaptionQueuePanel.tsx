@@ -9,13 +9,16 @@ import {
   type CaptionQueueItem,
   type CaptionSettings,
   type TranslatorEngine,
+  type VideoCaptionSummary,
   type WhisperModelPreset,
 } from '../../types/captions';
+import { getCaptionTrackId } from '../../utils/captionTracks';
 
 interface CaptionQueuePanelProps {
   isOpen: boolean;
   onOpenChange: (open: boolean) => void;
   queue: CaptionQueueItem[];
+  summaries?: Record<string, VideoCaptionSummary>;
   isRunning: boolean;
   modelPreset: WhisperModelPreset;
   numBeams?: CaptionBeamSize;
@@ -41,6 +44,7 @@ export function CaptionQueuePanel({
   isOpen,
   onOpenChange,
   queue,
+  summaries,
   isRunning,
   modelPreset,
   numBeams = 4,
@@ -398,11 +402,24 @@ export function CaptionQueuePanel({
                                       Custom ({itemPreset})
                                     </option>
                                   )}
-                                  {CAPTION_QUALITY_PROFILES.map((p) => (
-                                    <option key={p.id} value={p.id} className="bg-neutral-900">
-                                      {p.label} ({p.modelPreset})
-                                    </option>
-                                  ))}
+                                  {CAPTION_QUALITY_PROFILES.map((p) => {
+                                    const pTrackId = getCaptionTrackId(p);
+                                    const alreadyDone = Boolean(
+                                      summaries?.[item.videoId]?.tracks.some(
+                                        (t) => t.trackId === pTrackId && t.completed,
+                                      ),
+                                    );
+                                    return (
+                                      <option
+                                        key={p.id}
+                                        value={p.id}
+                                        disabled={alreadyDone}
+                                        className="bg-neutral-900"
+                                      >
+                                        {p.label} ({p.modelPreset}){alreadyDone ? ' ✓ Saved' : ''}
+                                      </option>
+                                    );
+                                  })}
                                 </select>
                               );
                             }

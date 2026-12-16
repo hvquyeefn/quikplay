@@ -649,22 +649,30 @@ export function useFolderCaptionPreloader({
         autoStart?: boolean;
         moveToFront?: boolean;
         quality?: CaptionGenerationConfig;
+        force?: boolean;
       } = {},
     ) => {
       if (targetVideos.length === 0) return;
-      const { autoStart = true, moveToFront = false, quality } = options;
+      const { autoStart = true, moveToFront = false, quality, force = false } = options;
       const targetQuality: CaptionGenerationConfig = quality ?? {
         modelPreset: modelPresetRef.current,
         numBeams: numBeamsRef.current ?? 4,
         translatorEngine: translatorEngineRef.current,
       };
+      const targetTrackId = getCaptionTrackId(targetQuality);
+      const videosToEnqueue = force
+        ? targetVideos
+        : targetVideos.filter((video) => {
+            const summary = summaries[video.id];
+            return !summary?.tracks.some((t) => t.trackId === targetTrackId && t.completed);
+          });
+      if (videosToEnqueue.length === 0) return;
 
       updateQueue((prev) => {
         const next = [...prev];
-        for (const video of targetVideos) {
+        for (const video of videosToEnqueue) {
           const existingIdx = next.findIndex((item) => item.videoId === video.id);
           const summary = summaries[video.id];
-          const targetTrackId = getCaptionTrackId(targetQuality);
           const matchingTrack = summary?.tracks.find((t) => t.trackId === targetTrackId);
           const summaryDuration = summary?.duration ?? video.duration ?? 0;
           const initialPct =
@@ -765,10 +773,13 @@ export function useFolderCaptionPreloader({
   const updateQueueItemQuality = useCallback(
     (videoId: string, quality: CaptionGenerationConfig) => {
       const targetTrackId = getCaptionTrackId(quality);
+      const summary = summaries[videoId];
+      if (summary?.tracks.some((t) => t.trackId === targetTrackId && t.completed)) {
+        return;
+      }
       updateQueue((prev) =>
         prev.map((item) => {
           if (item.videoId !== videoId || item.status === 'processing') return item;
-          const summary = summaries[videoId];
           const matchingTrack = summary?.tracks.find((t) => t.trackId === targetTrackId);
           const summaryDuration = summary?.duration ?? 0;
           const cachedPct =
@@ -951,7 +962,12 @@ export function useFolderCaptionPreloader({
       const targetTrackId = trackId ?? getCaptionTrackId(targetQuality);
       await deleteCaptionsForVideo(video.id, targetTrackId);
       if (enqueue) {
-        enqueueVideos([video], { autoStart: true, moveToFront: true, quality: targetQuality });
+        enqueueVideos([video], {
+          autoStart: true,
+          moveToFront: true,
+          quality: targetQuality,
+          force: true,
+        });
       }
     },
     [deleteCaptionsForVideo, enqueueVideos],

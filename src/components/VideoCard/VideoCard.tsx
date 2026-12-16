@@ -435,81 +435,142 @@ export function VideoCard({
                 </>
               ) : (
                 <>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => setShowQualityPicker((prev) => !prev)}
-                    className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs text-neutral-200 transition hover:bg-base-800"
-                  >
-                    <span className="flex items-center gap-2">
-                      <span aria-hidden="true">+</span>
-                      <span>{captionSummary?.completed ? 'Re-sub to queue' : 'Add to sub queue'}</span>
-                    </span>
-                    <span className="text-[10px] text-neutral-400">
-                      {showQualityPicker ? '▲' : '▾'}
-                    </span>
-                  </button>
+                  {(() => {
+                    const hasCustomOption =
+                      Boolean(defaultQuality) &&
+                      matchCaptionQualityProfile(defaultQuality!) === 'custom';
+                    const customAlreadyDone = hasCustomOption
+                      ? Boolean(
+                          captionSummary?.tracks.find(
+                            (t) => t.trackId === getCaptionTrackId(defaultQuality!) && t.completed,
+                          ),
+                        )
+                      : true;
+                    const anyPresetAvailable =
+                      CAPTION_QUALITY_PROFILES.some(
+                        (profile) =>
+                          !captionSummary?.tracks.some(
+                            (t) => t.trackId === getCaptionTrackId(profile) && t.completed,
+                          ),
+                      ) || !customAlreadyDone;
 
-                  {showQualityPicker && (
-                    <div className="mx-2 mb-1 flex flex-col gap-0.5 rounded-lg border border-base-800 bg-base-950/90 p-1">
-                      {CAPTION_QUALITY_PROFILES.map((profile) => {
-                        const isDefault =
-                          defaultQuality && matchCaptionQualityProfile(defaultQuality) === profile.id;
-                        const profileTrackId = getCaptionTrackId(profile);
-                        const existingTrack = captionSummary?.tracks.find(
-                          (t) => t.trackId === profileTrackId,
-                        );
-                        return (
-                          <button
-                            key={profile.id}
-                            type="button"
-                            role="menuitem"
-                            onClick={() => {
-                              setMenuOpen(false);
-                              onEnqueueCaptions(video, {
-                                quality: {
-                                  modelPreset: profile.modelPreset,
-                                  numBeams: profile.numBeams,
-                                  translatorEngine: profile.translatorEngine,
-                                },
-                              });
-                            }}
-                            className="flex w-full items-center justify-between rounded px-2 py-1 text-left transition hover:bg-emerald-500/20"
-                          >
-                            <span className="flex items-center gap-1 text-[11px] font-medium text-neutral-100">
-                              <span>{profile.label}</span>
-                              {existingTrack?.completed && (
-                                <span className="text-[10px] text-emerald-400">✓</span>
-                              )}
-                            </span>
-                            <span
-                              className={`text-[9px] ${
-                                isDefault ? 'text-emerald-300' : 'text-neutral-400'
-                              }`}
-                            >
-                              {profile.modelPreset.replace('large-v3-', '')} · {profile.numBeams}x
-                            </span>
-                          </button>
-                        );
-                      })}
-                      {defaultQuality && matchCaptionQualityProfile(defaultQuality) === 'custom' && (
+                    return (
+                      <>
                         <button
                           type="button"
                           role="menuitem"
-                          onClick={() => {
-                            setMenuOpen(false);
-                            onEnqueueCaptions(video, { quality: defaultQuality });
-                          }}
-                          className="flex w-full items-center justify-between rounded px-2 py-1 text-left transition hover:bg-emerald-500/20"
+                          disabled={!anyPresetAvailable}
+                          onClick={() => setShowQualityPicker((prev) => !prev)}
+                          className={`flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs transition ${
+                            anyPresetAvailable
+                              ? 'text-neutral-200 hover:bg-base-800'
+                              : 'cursor-not-allowed text-neutral-500 opacity-60'
+                          }`}
                         >
-                          <span className="text-[11px] font-medium text-amber-200">Custom</span>
-                          <span className="text-[9px] text-neutral-400">
-                            {defaultQuality.modelPreset} · {defaultQuality.numBeams}x
+                          <span className="flex items-center gap-2">
+                            <span aria-hidden="true">{anyPresetAvailable ? '+' : '✓'}</span>
+                            <span>
+                              {anyPresetAvailable ? 'Add to sub queue' : 'All sub options saved'}
+                            </span>
                           </span>
+                          {anyPresetAvailable && (
+                            <span className="text-[10px] text-neutral-400">
+                              {showQualityPicker ? '▲' : '▾'}
+                            </span>
+                          )}
                         </button>
-                      )}
-                    </div>
-                  )}
+
+                        {showQualityPicker && anyPresetAvailable && (
+                          <div className="mx-2 mb-1 flex flex-col gap-0.5 rounded-lg border border-base-800 bg-base-950/90 p-1">
+                            {CAPTION_QUALITY_PROFILES.map((profile) => {
+                              const isDefault =
+                                defaultQuality &&
+                                matchCaptionQualityProfile(defaultQuality) === profile.id;
+                              const profileTrackId = getCaptionTrackId(profile);
+                              const existingTrack = captionSummary?.tracks.find(
+                                (t) => t.trackId === profileTrackId,
+                              );
+                              const isSaved = Boolean(existingTrack?.completed);
+                              return (
+                                <button
+                                  key={profile.id}
+                                  type="button"
+                                  role="menuitem"
+                                  disabled={isSaved}
+                                  title={
+                                    isSaved
+                                      ? `${profile.label} already exists (use ↺ below to regenerate)`
+                                      : existingTrack
+                                        ? `Resume ${profile.label}`
+                                        : profile.hint
+                                  }
+                                  onClick={() => {
+                                    if (isSaved) return;
+                                    setMenuOpen(false);
+                                    onEnqueueCaptions(video, {
+                                      quality: {
+                                        modelPreset: profile.modelPreset,
+                                        numBeams: profile.numBeams,
+                                        translatorEngine: profile.translatorEngine,
+                                      },
+                                    });
+                                  }}
+                                  className={`flex w-full items-center justify-between rounded px-2 py-1 text-left transition ${
+                                    isSaved
+                                      ? 'cursor-not-allowed opacity-45'
+                                      : 'hover:bg-emerald-500/20'
+                                  }`}
+                                >
+                                  <span className="flex items-center gap-1 text-[11px] font-medium text-neutral-100">
+                                    <span>{profile.label}</span>
+                                    {isSaved ? (
+                                      <span className="text-[9px] text-emerald-400">✓ Saved</span>
+                                    ) : existingTrack ? (
+                                      <span className="text-[9px] text-amber-300">Resume</span>
+                                    ) : null}
+                                  </span>
+                                  <span
+                                    className={`text-[9px] ${
+                                      isDefault ? 'text-emerald-300' : 'text-neutral-400'
+                                    }`}
+                                  >
+                                    {profile.modelPreset.replace('large-v3-', '')} · {profile.numBeams}x
+                                  </span>
+                                </button>
+                              );
+                            })}
+                            {hasCustomOption && defaultQuality && (
+                              <button
+                                type="button"
+                                role="menuitem"
+                                disabled={customAlreadyDone}
+                                onClick={() => {
+                                  if (customAlreadyDone) return;
+                                  setMenuOpen(false);
+                                  onEnqueueCaptions(video, { quality: defaultQuality });
+                                }}
+                                className={`flex w-full items-center justify-between rounded px-2 py-1 text-left transition ${
+                                  customAlreadyDone
+                                    ? 'cursor-not-allowed opacity-45'
+                                    : 'hover:bg-emerald-500/20'
+                                }`}
+                              >
+                                <span className="flex items-center gap-1 text-[11px] font-medium text-amber-200">
+                                  <span>Custom</span>
+                                  {customAlreadyDone && (
+                                    <span className="text-[9px] text-emerald-400">✓ Saved</span>
+                                  )}
+                                </span>
+                                <span className="text-[9px] text-neutral-400">
+                                  {defaultQuality.modelPreset} · {defaultQuality.numBeams}x
+                                </span>
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </>
+                    );
+                  })()}
                 </>
               )}
 

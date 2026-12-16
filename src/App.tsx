@@ -825,6 +825,7 @@ export default function App() {
         isOpen={queuePanelOpen}
         onOpenChange={setQueuePanelOpen}
         queue={captionPreloader.queue}
+        summaries={captionPreloader.summaries}
         isRunning={captionPreloader.isQueueRunning}
         modelPreset={captionSettings.modelPreset}
         numBeams={captionSettings.numBeams}

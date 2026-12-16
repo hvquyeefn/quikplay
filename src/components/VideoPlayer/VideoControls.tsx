@@ -723,22 +723,33 @@ export function VideoControls({
                       : captionIsComplete && captionCuesCount > 0 && cachedModelPreset === selectedConfig.modelPreset;
                     const shortLabel = getCaptionTrackShortLabel(selectedConfig);
 
-                    if (matchingComplete && !isVideoInQueue) {
-                      return null;
-                    }
+                    const isDisabled = isVideoInQueue || matchingComplete;
 
                     return (
                       <button
                         type="button"
-                        disabled={isVideoInQueue}
-                        onClick={() => onQueueVideoSubtitles(selectedConfig)}
-                        className="w-full rounded-xl border border-emerald-500/35 bg-emerald-500/15 px-3 py-1.5 text-xs font-medium text-emerald-200 transition hover:bg-emerald-500/25 disabled:cursor-default disabled:opacity-60"
+                        disabled={isDisabled}
+                        title={
+                          matchingComplete
+                            ? 'This subtitle option already exists — use ↺ in Saved Versions to regenerate'
+                            : undefined
+                        }
+                        onClick={() => {
+                          if (!isDisabled) onQueueVideoSubtitles(selectedConfig);
+                        }}
+                        className={`w-full rounded-xl border px-3 py-1.5 text-xs font-medium transition disabled:cursor-not-allowed ${
+                          matchingComplete && !isVideoInQueue
+                            ? 'border-base-700 bg-base-900/70 text-neutral-400 opacity-75'
+                            : 'border-emerald-500/35 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25 disabled:cursor-default disabled:opacity-60'
+                        }`}
                       >
                         {isVideoInQueue
                           ? 'In Sub Queue...'
-                          : matchingTrack && !matchingComplete
-                            ? `+ Resume "${shortLabel}" in Sub Queue`
-                            : `+ Add "${shortLabel}" to Sub Queue`}
+                          : matchingComplete
+                            ? `"${shortLabel}" already exists ✓`
+                            : matchingTrack && !matchingComplete
+                              ? `+ Resume "${shortLabel}" in Sub Queue`
+                              : `+ Add "${shortLabel}" to Sub Queue`}
                       </button>
                     );
                   })()}
