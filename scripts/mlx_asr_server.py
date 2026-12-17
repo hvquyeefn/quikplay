@@ -19,6 +19,7 @@ from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import unquote
 
 import mlx.core as mx
 import numpy as np
@@ -36,19 +37,35 @@ _demucs_loaded = False
 _loading = False
 _last_error: Optional[str] = None
 _video_lang_cache: "OrderedDict[str, str]" = OrderedDict()
+_video_lang_votes: "OrderedDict[str, Tuple[str, int]]" = OrderedDict()
 
-HALLUCINATION_RE = re.compile(
+# Unconditional non-dialogue artifacts (captions watermarks, YouTube outros, stage tags, music notes).
+STRICT_HALLUCINATION_RE = re.compile(
     r"^(?:"
     r"\[.*\]|"
     r"\(.*\)|"
-    r"(?:thanks?|thank you)(?:\s+(?:so|very)\s+much)?(?:\s+for\s+watching)?[.!,]*|"
-    r"(?:please\s+)?(?:like\s+and\s+)?subscribe(?:\s+to\s+the\s+channel)?[.!,]*|"
-    r"(?:subtitles?|captions?)\s+by\b.*|"
+    r"(?:thanks?|thank you)(?:\s+(?:so|very)\s+much)?\s+for\s+(?:watching|listening).*|"
+    r"(?:please\s+)?(?:don't\s+forget\s+to\s+)?(?:like\s+and\s+)?subscribe(?:\s+to\s+(?:the|my|our)\s+channel)?[.!,?]*|"
+    r"(?:subtitles?|captions?|transcribed)\s+by\b.*|"
     r".*\bamara\.org\b.*|"
-    r"you[.!]*|"
-    r"(?:bye(?:\s+bye)?|see you(?: next time)?)[.!]*|"
-    r"[.\s,!?♪♫-]+$"
+    r"ご視聴ありがとうございました[.!。！]*|"
+    r"チャンネル登録.*|"
+    r"(?:字幕|翻訳)\s*[:：]?.*|"
+    r"(?:优优独播剧场|明镜与点点).*|"
+    r"MBC\s*뉴스.*|"
+    r"[.\s,!?♪♫…—–-]+$"
     r")$",
+    re.IGNORECASE,
+)
+
+# Short everyday lines that Whisper occasionally hallucinates on silence, but MUST be kept when spoken clearly.
+AMBIGUOUS_SHORT_DIALOGUE_RE = re.compile(
+    r"^(?:"
+    r"thanks?|thank you(?:\s+(?:so|very)\s+much)?|"
+    r"you|"
+    r"bye(?:\s+bye)?|see you(?:\s+next\s+time)?|"
+    r"mm-?hmm|uh-?huh|hmm"
+    r")[.!,?]*$",
     re.IGNORECASE,
 )
 
@@ -138,27 +155,95 @@ def _set_cached_video_lang(video_id: Optional[str], lang: Optional[str]) -> None
             _video_lang_cache.popitem(last=False)
 
 
+def _record_video_lang_observation(
+    video_id: Optional[str],
+    lang: Optional[str],
+    prob: float,
+    spoken_chars: int,
+) -> None:
+    if not video_id or not lang:
+        return
+    if prob >= 0.80 and spoken_chars >= 28:
+        _set_cached_video_lang(video_id, lang)
+        return
+    if prob >= 0.55 and spoken_chars >= 12:
+        with _state_lock:
+            prev = _video_lang_votes.get(video_id)
+            if prev and prev[0] == lang:
+                count = prev[1] + 1
+            else:
+                count = 1
+            _video_lang_votes[video_id] = (lang, count)
+            _video_lang_votes.move_to_end(video_id)
+            while len(_video_lang_votes) > 64:
+                _video_lang_votes.popitem(last=False)
+        if count >= 2:
+            _set_cached_video_lang(video_id, lang)
+
+
+def _detect_language_from_peak_window(conditioned_16k: np.ndarray) -> Tuple[Optional[str], float]:
+    """
+    Detects language from the highest-vocal-energy 30s window rather than the raw 0..30s
+    intro (which often contains only music/sighs and misleads Whisper language ID).
+    """
+    from mlx_whisper.audio import N_FRAMES, N_SAMPLES, log_mel_spectrogram, pad_or_trim
+    from mlx_whisper.transcribe import ModelHolder
+
+    if conditioned_16k.size == 0:
+        return None, 0.0
+
+    model = ModelHolder.get_model(WHISPER_REPO, mx.float16)
+    if not getattr(model, "is_multilingual", True):
+        return "en", 1.0
+
+    win_len = N_SAMPLES  # 30s at 16 kHz (480,000 samples)
+    if conditioned_16k.size <= win_len:
+        best_slice = conditioned_16k
+    else:
+        hop = WHISPER_SAMPLE_RATE * 2  # 2s stride
+        best_offset = 0
+        best_energy = -1.0
+        for offset in range(0, conditioned_16k.size - win_len + 1, hop):
+            seg = conditioned_16k[offset : offset + win_len]
+            energy = float(np.mean(seg * seg))
+            if energy > best_energy:
+                best_energy = energy
+                best_offset = offset
+        best_slice = conditioned_16k[best_offset : best_offset + win_len]
+
+    mel = log_mel_spectrogram(best_slice, n_mels=model.dims.n_mels, padding=N_SAMPLES)
+    mel_segment = pad_or_trim(mel, N_FRAMES, axis=-2).astype(mx.float16)
+    _, probs = model.detect_language(mel_segment)
+    if not probs:
+        return None, 0.0
+    best_lang = max(probs, key=probs.get)
+    return str(best_lang), float(probs[best_lang])
+
+
 def _trim_active_bounds(
-    audio: np.ndarray,
+    audio_ch: np.ndarray,
     sr: int,
     rms_threshold: float,
-    pad_sec: float = 0.28,
+    pad_sec: float = 0.30,
 ) -> Optional[Tuple[np.ndarray, float]]:
     """
-    Trims leading and trailing dead silence so Demucs and Whisper don't waste GPU
-    windows on silent intros/outros. Returns (trimmed_audio, start_offset_sec) or None.
+    Trims leading and trailing dead silence across (C, T) audio while preserving
+    exact multi-channel phase alignment. Returns (trimmed_audio_ch, start_offset_sec) or None.
     """
+    if audio_ch.ndim == 1:
+        audio_ch = audio_ch[None, :]
+    total_samples = audio_ch.shape[1]
     frame_len = max(160, int(sr * 0.1))  # 100ms frames
-    if audio.size < frame_len:
-        rms = float(np.sqrt(np.mean(audio * audio))) if audio.size > 0 else 0.0
-        return (audio, 0.0) if rms >= rms_threshold else None
+    if total_samples < frame_len:
+        rms = float(np.sqrt(np.mean(audio_ch * audio_ch))) if total_samples > 0 else 0.0
+        return (audio_ch, 0.0) if rms >= rms_threshold else None
 
-    n_frames = audio.size // frame_len
-    trimmed_view = audio[: n_frames * frame_len].reshape(n_frames, frame_len)
-    frame_rms = np.sqrt(np.mean(trimmed_view * trimmed_view, axis=1))
+    n_frames = total_samples // frame_len
+    trimmed_view = audio_ch[:, : n_frames * frame_len].reshape(audio_ch.shape[0], n_frames, frame_len)
+    frame_rms = np.sqrt(np.mean(trimmed_view * trimmed_view, axis=(0, 2)))
     active_indices = np.flatnonzero(frame_rms >= rms_threshold)
     if active_indices.size == 0:
-        tail = audio[n_frames * frame_len :]
+        tail = audio_ch[:, n_frames * frame_len :]
         if tail.size > 0 and float(np.sqrt(np.mean(tail * tail))) >= rms_threshold:
             active_indices = np.array([n_frames - 1])
         else:
@@ -166,21 +251,31 @@ def _trim_active_bounds(
 
     pad_samples = int(sr * pad_sec)
     start_sample = max(0, int(active_indices[0]) * frame_len - pad_samples)
-    end_sample = min(audio.size, int(active_indices[-1] + 1) * frame_len + pad_samples)
-    if end_sample - start_sample < int(sr * 0.2):
+    end_sample = min(total_samples, int(active_indices[-1] + 1) * frame_len + pad_samples)
+    if end_sample - start_sample < int(sr * 0.18):
         return None
 
-    return audio[start_sample:end_sample], start_sample / float(sr)
+    return audio_ch[:, start_sample:end_sample], start_sample / float(sr)
+
+
+def _sanitize_initial_prompt(raw_prompt: Optional[str]) -> Optional[str]:
+    if not raw_prompt:
+        return None
+    cleaned = re.sub(r"\s+", " ", raw_prompt).strip()
+    if len(cleaned) < 4 or STRICT_HALLUCINATION_RE.match(cleaned):
+        return None
+    return cleaned[-180:]
 
 
 def _transcribe_on_mlx_thread(
-    audio: np.ndarray,
+    audio_ch: np.ndarray,
     src_sr: int,
     chunk_start: float,
     chunk_end: float,
     vocal_sep: bool,
     language: Optional[str],
     video_id: Optional[str] = None,
+    initial_prompt: Optional[str] = None,
 ) -> Dict[str, Any]:
     global _loading, _last_error
     import mlx_whisper
@@ -191,55 +286,68 @@ def _transcribe_on_mlx_thread(
     try:
         _ensure_whisper_loaded()
 
-        # 1) Pre-trim outer dead silence before Demucs separation.
-        pre_trimmed = _trim_active_bounds(audio, src_sr, rms_threshold=0.0007, pad_sec=0.25)
+        # 1) Pre-trim outer dead silence (using sensitive threshold so soft whispers survive).
+        pre_trimmed = _trim_active_bounds(audio_ch, src_sr, rms_threshold=0.00042, pad_sec=0.30)
         if pre_trimmed is None:
             return {
                 "segments": [],
                 "language": None,
                 "vocal_isolated": vocal_sep,
             }
-        active_audio, pre_offset_sec = pre_trimmed
+        active_audio_ch, pre_offset_sec = pre_trimmed
+        clean_prompt = _sanitize_initial_prompt(initial_prompt)
 
         # 2) Vocal separation + soft-whisper conditioning (with 1 safe retry on transient Metal GPU timeout).
         def _run_asr_pipeline():
             if vocal_sep:
-                vocals_16k = _isolate_vocals_mlx(active_audio, src_sr)
+                vocals_16k = _isolate_vocals_mlx(active_audio_ch, src_sr)
                 conditioned_res = _condition_isolated_vocals(vocals_16k)
             else:
-                resampled = _resample_audio(active_audio, src_sr, WHISPER_SAMPLE_RATE)
+                mono_in = active_audio_ch.mean(axis=0) if active_audio_ch.shape[0] > 1 else active_audio_ch[0]
+                resampled = _resample_audio(mono_in, src_sr, WHISPER_SAMPLE_RATE)
                 conditioned_res = _condition_isolated_vocals(resampled)
 
             if conditioned_res is None:
-                return None, None, None
+                return None, None, None, None, 0.0
 
             conditioned, vocal_offset_sec = conditioned_res
             effective_start = chunk_start + pre_offset_sec + vocal_offset_sec
 
             resolved_lang = language if language is not None else _get_cached_video_lang(video_id)
+            lang_prob = 1.0 if resolved_lang is not None else 0.0
+            if resolved_lang is None:
+                det_lang, det_prob = _detect_language_from_peak_window(conditioned)
+                lang_prob = det_prob
+                if det_lang and det_prob >= 0.45:
+                    resolved_lang = det_lang
+
             transcribe_kwargs: Dict[str, Any] = {
                 "path_or_hf_repo": WHISPER_REPO,
                 "fp16": True,
                 "word_timestamps": False,
-                "condition_on_previous_text": False,
-                "no_speech_threshold": 0.55,
+                "condition_on_previous_text": True,
+                "no_speech_threshold": 0.60,
+                "logprob_threshold": -0.85,
                 "compression_ratio_threshold": 2.2,
-                "temperature": 0.0,
+                "temperature": (0.0, 0.2, 0.4, 0.6),
+                "best_of": 5,
             }
             if resolved_lang is not None:
                 transcribe_kwargs["language"] = resolved_lang
+            if clean_prompt is not None:
+                transcribe_kwargs["initial_prompt"] = clean_prompt
 
             result = mlx_whisper.transcribe(conditioned, **transcribe_kwargs)
-            return result, conditioned, effective_start
+            return result, conditioned, effective_start, resolved_lang, lang_prob
 
         try:
-            result, conditioned, effective_start = _run_asr_pipeline()
+            result, conditioned, effective_start, resolved_lang, lang_prob = _run_asr_pipeline()
         except RuntimeError as gpu_err:
             if "Timeout" in str(gpu_err) or "kIOGPU" in str(gpu_err):
                 _clear_mlx_cache()
                 import time
                 time.sleep(0.35)
-                result, conditioned, effective_start = _run_asr_pipeline()
+                result, conditioned, effective_start, resolved_lang, lang_prob = _run_asr_pipeline()
             else:
                 raise
         finally:
@@ -252,10 +360,7 @@ def _transcribe_on_mlx_thread(
                 "vocal_isolated": vocal_sep,
             }
 
-        resolved_lang = language if language is not None else _get_cached_video_lang(video_id)
         detected_lang = result.get("language") or resolved_lang
-        if language is None and detected_lang and result.get("segments"):
-            _set_cached_video_lang(video_id, str(detected_lang))
     finally:
         with _state_lock:
             _loading = False
@@ -263,7 +368,14 @@ def _transcribe_on_mlx_thread(
     segments_out: List[Dict[str, Any]] = []
     for seg in result.get("segments") or []:
         tightened = _snap_segment_to_energy(seg, conditioned)
-        segments_out.extend(_split_long_segment_fast(tightened, effective_start, chunk_end))
+        seg_rms = _compute_segment_vocal_rms(tightened, conditioned)
+        segments_out.extend(
+            _split_long_segment_fast(tightened, effective_start, chunk_end, seg_vocal_rms=seg_rms)
+        )
+
+    if language is None and detected_lang and segments_out:
+        spoken_chars = sum(len(s.get("text") or "") for s in segments_out)
+        _record_video_lang_observation(video_id, str(detected_lang), lang_prob, spoken_chars)
 
     return {
         "segments": segments_out,
@@ -279,20 +391,32 @@ def _resample_audio(audio: np.ndarray, src_sr: int, dst_sr: int) -> np.ndarray:
     return resample(audio, target_len).astype(np.float32, copy=False)
 
 
-def _isolate_vocals_mlx(audio_mono: np.ndarray, src_sr: int) -> np.ndarray:
-    sep = _get_separator()
-    target_sr = int(getattr(sep, "samplerate", 44100))
-    wav_in = _resample_audio(audio_mono, src_sr, target_sr)
-    if wav_in.size == 0:
+def _isolate_vocals_mlx(audio_ch: np.ndarray, src_sr: int) -> np.ndarray:
+    if audio_ch.ndim == 1:
+        audio_ch = audio_ch[None, :]
+    in_samples = audio_ch.shape[1]
+    if in_samples == 0:
         return np.zeros(0, dtype=np.float32)
 
-    _, stems = sep.separate_tensor(wav_in[None, :])
+    sep = _get_separator()
+    target_sr = int(getattr(sep, "samplerate", 44100))
+    if src_sr == target_sr:
+        wav_in = audio_ch.astype(np.float32, copy=False)
+    else:
+        wav_in = np.stack(
+            [_resample_audio(audio_ch[c], src_sr, target_sr) for c in range(audio_ch.shape[0])],
+            axis=0,
+        )
+    if wav_in.shape[1] == 0:
+        return np.zeros(0, dtype=np.float32)
+
+    _, stems = sep.separate_tensor(wav_in)
     vocals = np.asarray(stems["vocals"], dtype=np.float32)
     if vocals.ndim == 2:
         vocals = vocals.mean(axis=0)
     vocals_16k = _resample_audio(vocals, target_sr, WHISPER_SAMPLE_RATE)
     # Match exact length at 16 kHz to preserve timestamps seamlessly.
-    expected_len = int(round(audio_mono.size * (WHISPER_SAMPLE_RATE / src_sr)))
+    expected_len = int(round(in_samples * (WHISPER_SAMPLE_RATE / float(src_sr))))
     if expected_len > 0:
         if vocals_16k.size > expected_len:
             vocals_16k = vocals_16k[:expected_len]
@@ -303,56 +427,74 @@ def _isolate_vocals_mlx(audio_mono: np.ndarray, src_sr: int) -> np.ndarray:
 
 def _condition_isolated_vocals(audio_16k: np.ndarray) -> Optional[Tuple[np.ndarray, float]]:
     """
-    Checks isolated vocal energy, trims non-vocal intro/outro tails left after Demucs
-    (often saving an entire 30s Whisper encoder window!), and gently boosts soft
-    whispered frames using vectorized 100ms RMS envelope interpolation.
-    Returns (conditioned_audio, trim_offset_sec) or None if no human speech remains.
+    Duration-invariant isolated vocal conditioning:
+      1) Uses top-K 100ms speech-burst detection (~0.3s) so a short whispered word inside
+         a 60s silent scene is NEVER dropped by a 95th-percentile filter.
+      2) Boosts soft whispered phrases up to 7.5x while capping speech_gate so quiet replies
+         in loud dialogue scenes stay crisp.
+      3) Smoothly attenuates sustained dead-silence zones (>= 0.45s away from any voice) to
+         prevent residual Demucs BGM ghosts from triggering Whisper hallucinations.
     """
-    if audio_16k.size < int(WHISPER_SAMPLE_RATE * 0.25):
+    if audio_16k.size < int(WHISPER_SAMPLE_RATE * 0.20):
         return None
 
     frame_len = int(WHISPER_SAMPLE_RATE * 0.1)  # 100ms
-    hop_len = frame_len // 2
+    hop_len = frame_len // 2  # 50ms hop
     if audio_16k.size <= frame_len:
         rms = float(np.sqrt(np.mean(audio_16k * audio_16k)))
-        return (audio_16k, 0.0) if rms >= 0.0011 else None
+        return (audio_16k, 0.0) if rms >= 0.00075 else None
 
-    # Vectorized sliding-window RMS via cumulative sum of squares (10x faster than Python loop).
     sq_cumsum = np.concatenate(([0.0], np.cumsum(audio_16k.astype(np.float64) ** 2)))
     starts = np.arange(0, audio_16k.size - frame_len + 1, hop_len)
     ends = starts + frame_len
     frame_rms = np.sqrt((sq_cumsum[ends] - sq_cumsum[starts]) / frame_len).astype(np.float32)
     frame_centers = ((starts + ends) * 0.5).astype(np.float32)
 
-    rms95 = float(np.percentile(frame_rms, 95))
-    if rms95 < 0.0011:
+    sorted_rms = np.sort(frame_rms)
+    # 6th loudest 50ms-hop frame (~0.30s of vocal energy) => independent of chunk duration.
+    burst_idx = max(0, sorted_rms.size - min(6, sorted_rms.size))
+    burst_rms = float(sorted_rms[burst_idx])
+    if burst_rms < 0.00075:
         return None
 
-    floor_rms = float(np.percentile(frame_rms, 20))
-    speech_gate = max(0.0014, floor_rms * 2.5)
-    trim_gate = max(speech_gate, rms95 * 0.035)
+    rms95 = float(np.percentile(frame_rms, 95))
+    floor_rms = float(np.percentile(frame_rms, 18))
+    # Cap speech_gate at 0.0045 so quiet replies inside speech-dense chunks aren't treated as noise!
+    speech_gate = max(0.00095, min(0.0045, floor_rms * 2.2))
+    trim_gate = max(speech_gate, min(0.0055, max(rms95, burst_rms) * 0.03))
 
-    # Trim outer BGM-only regions that became near-silent after Demucs removed music!
     active_frames = np.flatnonzero(frame_rms >= trim_gate)
     if active_frames.size == 0:
         active_frames = np.flatnonzero(frame_rms >= speech_gate)
     if active_frames.size == 0:
         return None
 
-    pad_samples = int(WHISPER_SAMPLE_RATE * 0.30)
+    pad_samples = int(WHISPER_SAMPLE_RATE * 0.32)
     trim_start = max(0, int(starts[active_frames[0]]) - pad_samples)
     trim_end = min(audio_16k.size, int(ends[active_frames[-1]]) + pad_samples)
-    if trim_end - trim_start < int(WHISPER_SAMPLE_RATE * 0.25):
+    if trim_end - trim_start < int(WHISPER_SAMPLE_RATE * 0.20):
         return None
 
-    target_rms = 0.08
-    max_gain = 6.0
+    target_rms = 0.085
+    max_gain = 8.5
     desired_gains = np.ones_like(frame_rms)
-    mask = (frame_rms >= speech_gate) & (frame_rms < target_rms)
-    desired_gains[mask] = np.minimum(max_gain, target_rms / np.maximum(frame_rms[mask], 1e-6))
+    boost_mask = (frame_rms >= speech_gate) & (frame_rms < target_rms)
+    desired_gains[boost_mask] = np.minimum(
+        max_gain,
+        target_rms / np.maximum(frame_rms[boost_mask], 1e-6),
+    )
 
-    kernel = np.array([0.15, 0.2, 0.3, 0.2, 0.15], dtype=np.float32)
-    smooth_gains = np.convolve(np.pad(desired_gains, 2, mode="edge"), kernel, mode="valid")[: frame_rms.size]
+    # Soft noise-gate ONLY inside sustained dead zones (>= 250ms away from any vocal frame).
+    near_voice = (frame_rms >= speech_gate * 0.78).astype(np.int32)
+    dilated_voice = np.convolve(near_voice, np.ones(11, dtype=np.int32), mode="same") > 0
+    dead_zone_mask = (~dilated_voice) & (frame_rms < speech_gate * 0.68)
+    desired_gains[dead_zone_mask] = 0.10
+
+    kernel = np.array([0.08, 0.14, 0.20, 0.24, 0.20, 0.14, 0.08], dtype=np.float32)
+    kernel /= float(np.sum(kernel))
+    smooth_gains = np.convolve(np.pad(desired_gains, 3, mode="edge"), kernel, mode="valid")[
+        : frame_rms.size
+    ]
 
     sliced = audio_16k[trim_start:trim_end]
     sample_idx = np.arange(trim_start, trim_end, dtype=np.float32)
@@ -366,6 +508,23 @@ def _condition_isolated_vocals(audio_16k: np.ndarray) -> Optional[Tuple[np.ndarr
         boosted[over] = signs * (0.90 + 0.08 * np.tanh((np.abs(vals) - 0.90) / 0.08))
 
     return boosted.astype(np.float32, copy=False), trim_start / float(WHISPER_SAMPLE_RATE)
+
+
+def _compute_segment_vocal_rms(seg: Dict[str, Any], conditioned_16k: np.ndarray) -> float:
+    if conditioned_16k.size == 0:
+        return 0.0
+    s_rel = max(0.0, float(seg.get("start") or 0.0))
+    e_rel = max(s_rel + 0.05, float(seg.get("end") or 0.0))
+    i0 = max(0, min(conditioned_16k.size - 1, int(s_rel * WHISPER_SAMPLE_RATE)))
+    i1 = max(i0 + 1, min(conditioned_16k.size, int(e_rel * WHISPER_SAMPLE_RATE)))
+    window = conditioned_16k[i0:i1]
+    hop = int(WHISPER_SAMPLE_RATE * 0.05)
+    if window.size < hop * 2:
+        return float(np.sqrt(np.mean(window * window)))
+    n_hops = window.size // hop
+    frames = window[: n_hops * hop].reshape(n_hops, hop)
+    rms = np.sqrt(np.mean(frames * frames, axis=1))
+    return float(np.percentile(rms, 85))
 
 
 def _snap_segment_to_energy(seg: Dict[str, Any], conditioned_16k: np.ndarray) -> Dict[str, Any]:
@@ -409,12 +568,36 @@ def _snap_segment_to_energy(seg: Dict[str, Any], conditioned_16k: np.ndarray) ->
     return updated
 
 
+def _is_rejected_hallucination(
+    text: str,
+    no_speech_prob: float,
+    avg_logprob: float,
+    compression_ratio: float,
+    seg_vocal_rms: Optional[float],
+) -> bool:
+    if not text or STRICT_HALLUCINATION_RE.match(text):
+        return True
+    if compression_ratio > 2.65 or avg_logprob < -1.30:
+        return True
+    if no_speech_prob > 0.65 and avg_logprob < -0.80:
+        return True
+    if seg_vocal_rms is not None and seg_vocal_rms < 0.0016 and no_speech_prob > 0.35:
+        return True
+    if AMBIGUOUS_SHORT_DIALOGUE_RE.match(text):
+        # Keep genuine spoken lines ("Thank you!", "Bye!", "See you!"); drop only weak/silent phantoms.
+        low_vocal = seg_vocal_rms is not None and seg_vocal_rms < 0.0035
+        if no_speech_prob > 0.48 or avg_logprob < -0.82 or low_vocal:
+            return True
+    return False
+
+
 def _split_long_segment_fast(
     seg: Dict[str, Any],
     chunk_start: float,
     chunk_end: float,
     max_chars: int = 105,
     max_dur: float = 6.5,
+    seg_vocal_rms: Optional[float] = None,
 ) -> List[Dict[str, Any]]:
     """
     Splits overly long Whisper segments at natural clause/punctuation boundaries
@@ -432,13 +615,17 @@ def _split_long_segment_fast(
         flags=re.IGNORECASE,
     )
     text = re.sub(r"\s+", " ", text).strip()
-    if not text or HALLUCINATION_RE.match(text):
-        return []
 
-    # Skip segments Whisper itself flagged as near-certain silence.
     no_speech_prob = float(seg.get("no_speech_prob") or 0.0)
     avg_logprob = float(seg.get("avg_logprob") or 0.0)
-    if no_speech_prob > 0.72 and avg_logprob < -0.95:
+    compression_ratio = float(seg.get("compression_ratio") or 1.0)
+    if _is_rejected_hallucination(
+        text,
+        no_speech_prob=no_speech_prob,
+        avg_logprob=avg_logprob,
+        compression_ratio=compression_ratio,
+        seg_vocal_rms=seg_vocal_rms,
+    ):
         return []
 
     s_abs = chunk_start + max(0.0, float(seg.get("start") or 0.0))
@@ -463,7 +650,7 @@ def _split_long_segment_fast(
         else:
             pieces.append(clause)
 
-    pieces = [p for p in pieces if p and not HALLUCINATION_RE.match(p)]
+    pieces = [p for p in pieces if p and not STRICT_HALLUCINATION_RE.match(p)]
     if len(pieces) <= 1:
         return [{"start": round(s_abs, 3), "end": round(e_abs, 3), "text": text}]
 
@@ -548,7 +735,7 @@ class MlxAsrHandler(BaseHTTPRequestHandler):
         if path == "/transcribe":
             try:
                 content_len = int(self.headers.get("Content-Length") or "0")
-                if content_len <= 0 or content_len > 32 * 1024 * 1024:
+                if content_len <= 0 or content_len > 48 * 1024 * 1024:
                     self._send_json(400, {"error": "Invalid audio payload size"})
                     return
                 pcm_bytes = self.rfile.read(content_len)
@@ -558,23 +745,32 @@ class MlxAsrHandler(BaseHTTPRequestHandler):
                     return
 
                 src_sr = int(self.headers.get("X-Sample-Rate") or str(WHISPER_SAMPLE_RATE))
+                req_channels = max(1, min(2, int(self.headers.get("X-Channels") or "1")))
+                if req_channels == 2 and audio.size % 2 == 0:
+                    audio_ch = audio.reshape(2, -1)
+                else:
+                    audio_ch = audio.reshape(1, -1)
+
                 chunk_start = float(self.headers.get("X-Chunk-Start") or "0")
-                chunk_dur = audio.size / float(max(1, src_sr))
+                chunk_dur = audio_ch.shape[1] / float(max(1, src_sr))
                 chunk_end = float(self.headers.get("X-Chunk-End") or str(chunk_start + chunk_dur))
                 vocal_sep = (self.headers.get("X-Vocal-Separate") or "1") != "0"
                 req_lang = (self.headers.get("X-Language") or "auto").strip().lower()
                 language = None if req_lang in ("", "auto") else req_lang
                 video_id = (self.headers.get("X-Video-Id") or "").strip() or None
+                raw_prompt = (self.headers.get("X-Initial-Prompt") or "").strip()
+                initial_prompt = unquote(raw_prompt) if raw_prompt else None
 
                 payload = _mlx_executor.submit(
                     _transcribe_on_mlx_thread,
-                    audio,
+                    audio_ch,
                     src_sr,
                     chunk_start,
                     chunk_end,
                     vocal_sep,
                     language,
                     video_id,
+                    initial_prompt,
                 ).result()
 
                 self._send_json(200, payload)
