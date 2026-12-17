@@ -154,12 +154,15 @@ function formatSrtTimestamp(seconds: number): string {
 export function buildSrtContent(cues: CaptionCue[], mode: CaptionDisplayMode): string {
   return cues
     .map((cue, idx) => {
+      const viText = cue.vi || cue.en;
       const lines =
         mode === 'bilingual'
-          ? `${cue.vi}\n${cue.en}`
+          ? viText !== cue.en
+            ? `${viText}\n${cue.en}`
+            : cue.en
           : mode === 'en'
             ? cue.en
-            : cue.vi;
+            : viText;
       return `${idx + 1}\n${formatSrtTimestamp(cue.start)} --> ${formatSrtTimestamp(cue.end)}\n${lines}\n`;
     })
     .join('\n');

@@ -4,6 +4,7 @@ import {
   MAX_TRANSLATOR_ENGINE,
   TRANSLATOR_ENGINE_OPTIONS,
   type CaptionBeamSize,
+  type CaptionCue,
   type CaptionGenerationConfig,
   type CaptionRecord,
   type CaptionTrack,
@@ -60,11 +61,38 @@ export function getCaptionTrackShortLabel(config: {
   return profile ? profile.label : config.modelPreset;
 }
 
-export function isTrackComplete(track: CaptionTrack, knownDuration: number | null): boolean {
-  if (track.completed) return true;
+export function hasPendingTranslations(cues: CaptionCue[]): boolean {
+  return cues.some((cue) => cue.translated === false);
+}
+
+export function isTrackAsrComplete(track: CaptionTrack, knownDuration: number | null): boolean {
+  if (track.asrCompleted || track.completed) return true;
   const targetDuration = knownDuration && knownDuration > 0 ? knownDuration : track.duration;
   if (!targetDuration || targetDuration <= 0) return false;
   return isRangeCovered(track.processedWindows, 0, Math.max(0, targetDuration - 0.5));
+}
+
+export function isTrackComplete(track: CaptionTrack, knownDuration: number | null): boolean {
+  if (hasPendingTranslations(track.cues)) return false;
+  if (track.completed) return true;
+  return isTrackAsrComplete(track, knownDuration);
+}
+
+export function computeTrackProgressPct(
+  track: CaptionTrack,
+  knownDuration: number | null,
+): number {
+  if (isTrackComplete(track, knownDuration)) return 100;
+  if (isTrackAsrComplete(track, knownDuration)) {
+    const total = track.cues.length;
+    if (total === 0) return 100;
+    const translated = track.cues.reduce((cnt, c) => (c.translated === false ? cnt : cnt + 1), 0);
+    return Math.min(99, 80 + Math.round((translated / total) * 20));
+  }
+  const targetDuration = knownDuration && knownDuration > 0 ? knownDuration : track.duration;
+  if (!targetDuration || targetDuration <= 0) return 0;
+  const covered = computeTotalCoveredSeconds(track.processedWindows);
+  return Math.min(79, Math.round((covered / targetDuration) * 80));
 }
 
 /**
@@ -229,6 +257,7 @@ export function summarizeCaptionTracks(
     translatorEngine: track.translatorEngine ?? MAX_TRANSLATOR_ENGINE,
     cuesCount: track.cues.length,
     processedSeconds: computeTotalCoveredSeconds(track.processedWindows),
+    progressPct: computeTrackProgressPct(track, knownDuration),
     completed: isTrackComplete(track, knownDuration),
     updatedAt: track.updatedAt,
   }));

@@ -73,7 +73,7 @@ export function LiveCaptionOverlay({
         </div>
       ) : activeCue ? (
         <div className="max-w-[92%] px-2 text-center select-none">
-          {displayMode === 'bilingual' && (
+          {displayMode === 'bilingual' && activeCue.vi && activeCue.vi !== activeCue.en && (
             <p
               style={SUBTITLE_OUTLINE_SMALL_STYLE}
               className={`mb-0.5 font-medium text-neutral-100 ${enClass}`}
@@ -85,7 +85,7 @@ export function LiveCaptionOverlay({
             style={isPipActive ? SUBTITLE_OUTLINE_SMALL_STYLE : SUBTITLE_OUTLINE_STYLE}
             className={`font-semibold text-white ${viClass}`}
           >
-            {displayMode === 'en' ? activeCue.en : activeCue.vi}
+            {displayMode === 'en' ? activeCue.en : activeCue.vi || activeCue.en}
           </p>
         </div>
       ) : null}

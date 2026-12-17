@@ -94,6 +94,7 @@ export interface CaptionCue {
   end: number;
   en: string;
   vi: string;
+  translated?: boolean;
 }
 
 export interface CaptionWindow {
@@ -109,6 +110,7 @@ export interface CaptionTrack {
   cues: CaptionCue[];
   processedWindows: CaptionWindow[];
   duration?: number;
+  asrCompleted?: boolean;
   completed?: boolean;
   updatedAt: number;
 }
@@ -135,6 +137,7 @@ export interface VideoCaptionTrackSummary {
   translatorEngine: TranslatorEngine;
   cuesCount: number;
   processedSeconds: number;
+  progressPct?: number;
   completed: boolean;
   updatedAt: number;
 }
@@ -159,6 +162,7 @@ export interface CaptionQueueItem {
   name: string;
   relativePath: string;
   status: CaptionQueueItemStatus;
+  phase?: 'asr' | 'translating';
   progressPct: number;
   modelPreset?: WhisperModelPreset;
   numBeams?: CaptionBeamSize;
