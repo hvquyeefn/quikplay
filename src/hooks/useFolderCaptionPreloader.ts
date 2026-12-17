@@ -446,11 +446,6 @@ export function useFolderCaptionPreloader({
         let flushPendingSilentOnAbort: (() => Promise<void>) | null = null;
 
         try {
-          await captionWorkerClient.initModels(itemPreset, 'low', itemTranslator);
-          if (itemController.signal.aborted || !isQueueRunningRef.current) {
-            throw new DOMException('Aborted', 'AbortError');
-          }
-
           const existing = await captionStore.get(liveVideo.id).catch(() => undefined);
           const matchingTrack = normalizeCaptionRecordTracks(existing)[itemTrackId];
 
@@ -463,6 +458,16 @@ export function useFolderCaptionPreloader({
               ),
             );
             continue;
+          }
+
+          await captionWorkerClient.initModels(
+            itemPreset,
+            'low',
+            itemTranslator,
+            itemController.signal,
+          );
+          if (itemController.signal.aborted || !isQueueRunningRef.current) {
+            throw new DOMException('Aborted', 'AbortError');
           }
 
           const file = await liveVideo.handle.getFile();
@@ -774,6 +779,13 @@ export function useFolderCaptionPreloader({
       loopActiveRef.current = false;
       setModelProgress(null);
       setActiveEtaSeconds(null);
+
+      if (!isQueueRunningRef.current) {
+        // Stop MLX ASR and Ollama automatically whenever no active task remains.
+        void captionWorkerClient.shutdownServices();
+      } else if (queueRef.current.some((item) => item.status === 'waiting')) {
+        void runQueueLoop();
+      }
     }
   }, [updateQueue]);
 

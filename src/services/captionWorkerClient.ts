@@ -9,12 +9,15 @@ import { stripCaptionArtifacts } from '../utils/captionText';
 import {
   ensureMlxAsrModelsReady,
   loadMlxAsrConfig,
+  stopMlxAsrServer,
   transcribeWithMlxAsr,
   type MlxAsrConfig,
 } from './mlxAsrService';
 import {
   checkOllamaConnection,
   loadOllamaConfig,
+  startOllamaServer,
+  stopOllamaServer,
   translateLinesWithOllama,
   type OllamaConfig,
   type TranslationContextPair,
@@ -37,6 +40,7 @@ class CaptionWorkerClient {
   private translatorBackend: CaptionBackend | null = null;
   private ollamaConfig: OllamaConfig = loadOllamaConfig();
   private mlxConfig: MlxAsrConfig = loadMlxAsrConfig();
+  private shutdownPromise: Promise<void> | null = null;
 
   private progressListeners = new Set<(progress: CaptionModelProgress | null) => void>();
   private stateListeners = new Set<
@@ -69,11 +73,15 @@ class CaptionWorkerClient {
     }
   }
 
-  private notifyState(): void {
-    const modelsReady = this.asrReady && this.translatorReady;
+  private notifyProgress(progress: CaptionModelProgress | null): void {
     for (const listener of this.progressListeners) {
-      listener(null);
+      listener(progress);
     }
+  }
+
+  private notifyState(progress: CaptionModelProgress | null = null): void {
+    const modelsReady = this.asrReady && this.translatorReady;
+    this.notifyProgress(progress);
     for (const listener of this.stateListeners) {
       listener({
         modelsReady,
@@ -82,6 +90,122 @@ class CaptionWorkerClient {
         translatorEngine: this.translatorReady ? 'ollama' : null,
       });
     }
+  }
+
+  private async ensureOllamaReady(signal?: AbortSignal): Promise<string> {
+    if (this.shutdownPromise) {
+      await this.shutdownPromise;
+    }
+    if (signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+
+    let ollamaStatus = await checkOllamaConnection(this.ollamaConfig);
+    if (!ollamaStatus.ok) {
+      const startRes = await startOllamaServer(this.ollamaConfig);
+      if (signal?.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
+      if (!startRes.ok) {
+        throw new Error(startRes.error || 'Không thể tự khởi chạy Ollama Local.');
+      }
+
+      const deadline = Date.now() + 10_000;
+      while (Date.now() < deadline) {
+        ollamaStatus = await checkOllamaConnection(this.ollamaConfig);
+        if (ollamaStatus.ok) break;
+        if (signal?.aborted) {
+          throw new DOMException('Aborted', 'AbortError');
+        }
+        await new Promise((resolve) => setTimeout(resolve, 400));
+      }
+    }
+
+    if (!ollamaStatus.ok || !ollamaStatus.resolvedModel) {
+      this.translatorReady = false;
+      this.resolvedOllamaModel = null;
+      this.translatorBackend = null;
+      this.notifyState();
+      throw new Error(
+        !ollamaStatus.ok
+          ? ollamaStatus.error || 'Không thể kết nối Ollama Local sau khi tự khởi chạy.'
+          : ollamaStatus.error || 'Chưa có model dịch trong Ollama (chạy: ollama pull gemma3:4b).',
+      );
+    }
+
+    this.resolvedOllamaModel = ollamaStatus.resolvedModel;
+    this.translatorReady = true;
+    this.translatorBackend = 'local';
+    this.notifyState();
+    return ollamaStatus.resolvedModel;
+  }
+
+  async initModels(
+    _modelPreset: WhisperModelPreset = 'mlx-large-v3',
+    _priority: WorkerPriority = 'low',
+    _translatorEngine: TranslatorEngine = 'ollama',
+    signal?: AbortSignal,
+  ): Promise<CaptionBackend | null> {
+    if (this.shutdownPromise) {
+      await this.shutdownPromise;
+    }
+    if (signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+
+    this.notifyProgress({
+      stage: 'asr',
+      file: 'mlx-large-v3',
+      progress: 0,
+      status: 'starting',
+    });
+
+    try {
+      await ensureMlxAsrModelsReady(this.mlxConfig, signal);
+      this.asrReady = true;
+      this.backend = 'local';
+      this.notifyState({
+        stage: 'translator',
+        file: 'ollama',
+        progress: 0,
+        status: 'starting',
+      });
+    } catch (err) {
+      this.asrReady = false;
+      this.backend = null;
+      this.notifyState(null);
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        throw err;
+      }
+      throw err instanceof Error ? err : new Error('Không thể khởi chạy MLX ASR tự động.');
+    }
+
+    await this.ensureOllamaReady(signal);
+    this.notifyState(null);
+    return 'local';
+  }
+
+  async shutdownServices(): Promise<void> {
+    if (this.shutdownPromise) {
+      return this.shutdownPromise;
+    }
+
+    this.shutdownPromise = (async () => {
+      await Promise.allSettled([
+        stopMlxAsrServer(this.mlxConfig),
+        stopOllamaServer(this.ollamaConfig),
+      ]);
+      this.asrReady = false;
+      this.translatorReady = false;
+      this.resolvedOllamaModel = null;
+      this.backend = null;
+      this.translatorBackend = null;
+      this.notifyState(null);
+    })().finally(() => {
+      this.shutdownPromise = null;
+    });
+
+    return this.shutdownPromise;
   }
 
   isReady(
@@ -97,44 +221,6 @@ class CaptionWorkerClient {
 
   getTranslatorBackend(): CaptionBackend | null {
     return this.translatorBackend;
-  }
-
-  async initModels(
-    _modelPreset: WhisperModelPreset = 'mlx-large-v3',
-    _priority: WorkerPriority = 'low',
-    _translatorEngine: TranslatorEngine = 'ollama',
-  ): Promise<CaptionBackend | null> {
-    try {
-      await ensureMlxAsrModelsReady(this.mlxConfig);
-      this.asrReady = true;
-      this.backend = 'local';
-    } catch (err) {
-      this.asrReady = false;
-      this.backend = null;
-      this.notifyState();
-      throw err instanceof Error
-        ? err
-        : new Error('MLX ASR đang tắt. Bấm Start trong mục Sub Queue → Local AI để khởi chạy.');
-    }
-
-    const ollamaStatus = await checkOllamaConnection(this.ollamaConfig);
-    if (!ollamaStatus.ok || !ollamaStatus.resolvedModel) {
-      this.translatorReady = false;
-      this.resolvedOllamaModel = null;
-      this.translatorBackend = null;
-      this.notifyState();
-      throw new Error(
-        !ollamaStatus.ok
-          ? 'Ollama đang tắt. Bấm Start trong mục Sub Queue → Local AI để khởi chạy.'
-          : ollamaStatus.error || 'Chưa có model dịch trong Ollama (chạy: ollama pull gemma3:4b).',
-      );
-    }
-
-    this.resolvedOllamaModel = ollamaStatus.resolvedModel;
-    this.translatorReady = true;
-    this.translatorBackend = 'local';
-    this.notifyState();
-    return 'local';
   }
 
   async transcribeChunk(options: {
@@ -193,19 +279,7 @@ class CaptionWorkerClient {
 
     let model = this.resolvedOllamaModel;
     if (!model) {
-      const status = await checkOllamaConnection(this.ollamaConfig);
-      if (!status.ok || !status.resolvedModel) {
-        this.translatorReady = false;
-        throw new Error(
-          !status.ok
-            ? 'Ollama đang tắt. Bấm Start trong mục Sub Queue → Local AI để khởi chạy.'
-            : status.error || 'Chưa có model dịch trong Ollama.',
-        );
-      }
-      model = status.resolvedModel;
-      this.resolvedOllamaModel = model;
-      this.translatorReady = true;
-      this.translatorBackend = 'local';
+      model = await this.ensureOllamaReady(options.signal);
     }
 
     const texts = options.segments.map((s) => s.en);

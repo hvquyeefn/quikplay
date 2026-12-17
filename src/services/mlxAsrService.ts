@@ -162,15 +162,50 @@ export async function warmupMlxAsrModels(
   };
 }
 
+function abortableWait(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(new DOMException('Aborted', 'AbortError'));
+  }
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 export async function ensureMlxAsrModelsReady(
   config: MlxAsrConfig = DEFAULT_MLX_ASR_CONFIG,
+  signal?: AbortSignal,
 ): Promise<void> {
-  const status = await checkMlxAsrStatus(config);
-  if (!status.ok) {
-    throw new Error(
-      'MLX Large-v3 đang tắt. Bấm nút Start trong mục Sub Queue → Local AI để khởi chạy.',
-    );
+  if (signal?.aborted) {
+    throw new DOMException('Aborted', 'AbortError');
   }
+
+  let status = await checkMlxAsrStatus(config);
+  if (!status.ok) {
+    const startRes = await startMlxAsrServer(config);
+    if (signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    if (!startRes.ok) {
+      throw new Error(
+        startRes.error || 'Không thể tự khởi chạy MLX ASR (large-v3).',
+      );
+    }
+    status = await checkMlxAsrStatus(config);
+    if (!status.ok) {
+      throw new Error(
+        status.error || 'MLX ASR đã khởi chạy nhưng chưa phản hồi /health.',
+      );
+    }
+  }
+
   const needDemucs = config.vocalSeparation;
   if (status.whisperLoaded && (!needDemucs || status.demucsLoaded)) {
     return;
@@ -179,8 +214,11 @@ export async function ensureMlxAsrModelsReady(
   await warmupMlxAsrModels(config);
   const deadline = Date.now() + 360_000;
   while (Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 1000));
+    await abortableWait(1000, signal);
     const polled = await checkMlxAsrStatus(config);
+    if (signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
     if (!polled.ok) {
       throw new Error(polled.error || 'MLX ASR server stopped while loading models.');
     }
