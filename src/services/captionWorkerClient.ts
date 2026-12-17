@@ -40,7 +40,8 @@ class CaptionWorkerClient {
   private translatorBackend: CaptionBackend | null = null;
   private ollamaConfig: OllamaConfig = loadOllamaConfig();
   private mlxConfig: MlxAsrConfig = loadMlxAsrConfig();
-  private shutdownPromise: Promise<void> | null = null;
+  private asrShutdownPromise: Promise<void> | null = null;
+  private translatorShutdownPromise: Promise<void> | null = null;
 
   private progressListeners = new Set<(progress: CaptionModelProgress | null) => void>();
   private stateListeners = new Set<
@@ -93,8 +94,8 @@ class CaptionWorkerClient {
   }
 
   private async ensureOllamaReady(signal?: AbortSignal): Promise<string> {
-    if (this.shutdownPromise) {
-      await this.shutdownPromise;
+    if (this.translatorShutdownPromise) {
+      await this.translatorShutdownPromise;
     }
     if (signal?.aborted) {
       throw new DOMException('Aborted', 'AbortError');
@@ -140,15 +141,14 @@ class CaptionWorkerClient {
     return ollamaStatus.resolvedModel;
   }
 
-  async initModels(
-    _modelPreset: WhisperModelPreset = 'mlx-large-v3',
-    _priority: WorkerPriority = 'low',
-    _translatorEngine: TranslatorEngine = 'ollama',
-    signal?: AbortSignal,
-  ): Promise<CaptionBackend | null> {
-    if (this.shutdownPromise) {
-      await this.shutdownPromise;
+  /**
+   * Phase 1 lifecycle: guarantees Ollama is stopped to free RAM/VRAM, then starts MLX ASR alone.
+   */
+  async startAsrPhase(signal?: AbortSignal): Promise<void> {
+    if (this.asrShutdownPromise) {
+      await this.asrShutdownPromise;
     }
+    await this.stopTranslatorServer();
     if (signal?.aborted) {
       throw new DOMException('Aborted', 'AbortError');
     }
@@ -164,12 +164,7 @@ class CaptionWorkerClient {
       await ensureMlxAsrModelsReady(this.mlxConfig, signal);
       this.asrReady = true;
       this.backend = 'local';
-      this.notifyState({
-        stage: 'translator',
-        file: 'ollama',
-        progress: 0,
-        status: 'starting',
-      });
+      this.notifyState(null);
     } catch (err) {
       this.asrReady = false;
       this.backend = null;
@@ -179,33 +174,80 @@ class CaptionWorkerClient {
       }
       throw err instanceof Error ? err : new Error('Không thể khởi chạy MLX ASR tự động.');
     }
+  }
 
-    await this.ensureOllamaReady(signal);
-    this.notifyState(null);
+  /**
+   * Phase 2 lifecycle: guarantees MLX ASR is stopped first, then starts Ollama Local alone.
+   */
+  async startTranslatorPhase(signal?: AbortSignal): Promise<string> {
+    if (this.translatorShutdownPromise) {
+      await this.translatorShutdownPromise;
+    }
+    await this.stopAsrServer();
+    if (signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+
+    this.notifyProgress({
+      stage: 'translator',
+      file: 'ollama',
+      progress: 0,
+      status: 'starting',
+    });
+
+    try {
+      const model = await this.ensureOllamaReady(signal);
+      this.notifyState(null);
+      return model;
+    } catch (err) {
+      this.notifyState(null);
+      throw err;
+    }
+  }
+
+  async stopAsrServer(): Promise<void> {
+    if (this.asrShutdownPromise) {
+      return this.asrShutdownPromise;
+    }
+    this.asrShutdownPromise = (async () => {
+      await stopMlxAsrServer(this.mlxConfig).catch(() => {});
+      this.asrReady = false;
+      this.backend = null;
+      this.notifyState(null);
+    })().finally(() => {
+      this.asrShutdownPromise = null;
+    });
+    return this.asrShutdownPromise;
+  }
+
+  async stopTranslatorServer(): Promise<void> {
+    if (this.translatorShutdownPromise) {
+      return this.translatorShutdownPromise;
+    }
+    this.translatorShutdownPromise = (async () => {
+      await stopOllamaServer(this.ollamaConfig).catch(() => {});
+      this.translatorReady = false;
+      this.resolvedOllamaModel = null;
+      this.translatorBackend = null;
+      this.notifyState(null);
+    })().finally(() => {
+      this.translatorShutdownPromise = null;
+    });
+    return this.translatorShutdownPromise;
+  }
+
+  async initModels(
+    _modelPreset: WhisperModelPreset = 'mlx-large-v3',
+    _priority: WorkerPriority = 'low',
+    _translatorEngine: TranslatorEngine = 'ollama',
+    signal?: AbortSignal,
+  ): Promise<CaptionBackend | null> {
+    await this.startAsrPhase(signal);
     return 'local';
   }
 
   async shutdownServices(): Promise<void> {
-    if (this.shutdownPromise) {
-      return this.shutdownPromise;
-    }
-
-    this.shutdownPromise = (async () => {
-      await Promise.allSettled([
-        stopMlxAsrServer(this.mlxConfig),
-        stopOllamaServer(this.ollamaConfig),
-      ]);
-      this.asrReady = false;
-      this.translatorReady = false;
-      this.resolvedOllamaModel = null;
-      this.backend = null;
-      this.translatorBackend = null;
-      this.notifyState(null);
-    })().finally(() => {
-      this.shutdownPromise = null;
-    });
-
-    return this.shutdownPromise;
+    await Promise.allSettled([this.stopAsrServer(), this.stopTranslatorServer()]);
   }
 
   isReady(
@@ -261,6 +303,69 @@ class CaptionWorkerClient {
     };
   }
 
+  buildOriginalCues(chunkStartSec: number, segments: AsrSegment[]): CaptionCue[] {
+    return segments.map((seg, idx) => {
+      // Preserve non-Latin source scripts (Japanese, Korean, Chinese, etc.) for multilingual ASR.
+      const cleanEn = stripCaptionArtifacts(seg.en, { stripForeign: false }) || seg.en;
+      return {
+        id: `${chunkStartSec.toFixed(2)}-${idx}-${seg.start.toFixed(2)}`,
+        start: seg.start,
+        end: seg.end,
+        en: cleanEn,
+        vi: '',
+        translated: false,
+      };
+    });
+  }
+
+  async translateLines(options: {
+    texts: string[];
+    contextBefore?: string[];
+    contextPairs?: TranslationContextPair[];
+    signal?: AbortSignal;
+    onBatchComplete?: (
+      batchStart: number,
+      batchEnd: number,
+      cleanTranslations: string[],
+      rollingContext: TranslationContextPair[],
+    ) => Promise<void> | void;
+  }): Promise<string[]> {
+    if (options.signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    if (options.texts.length === 0) {
+      return [];
+    }
+
+    let model = this.resolvedOllamaModel;
+    if (!model) {
+      model = await this.ensureOllamaReady(options.signal);
+    }
+
+    const rawTranslations = await translateLinesWithOllama({
+      config: this.ollamaConfig,
+      model,
+      texts: options.texts,
+      contextBefore: options.contextBefore,
+      contextPairs: options.contextPairs,
+      signal: options.signal,
+      onBatchComplete: options.onBatchComplete
+        ? async (batchStart, batchEnd, batchVi, rolling) => {
+            const cleanBatch = batchVi.map((vi, idx) => {
+              const fallbackEn = options.texts[batchStart + idx] ?? '';
+              return stripCaptionArtifacts(vi ?? '', { stripForeign: true }) || fallbackEn;
+            });
+            await options.onBatchComplete!(batchStart, batchEnd, cleanBatch, rolling);
+          }
+        : undefined,
+    });
+
+    return rawTranslations.map((vi, idx) => {
+      const fallbackEn = options.texts[idx] ?? '';
+      return stripCaptionArtifacts(vi ?? '', { stripForeign: true }) || fallbackEn;
+    });
+  }
+
   async translateSegments(options: {
     priority?: WorkerPriority;
     translatorEngine?: TranslatorEngine;
@@ -270,41 +375,19 @@ class CaptionWorkerClient {
     contextPairs?: TranslationContextPair[];
     signal?: AbortSignal;
   }): Promise<CaptionCue[]> {
-    if (options.signal?.aborted) {
-      throw new DOMException('Aborted', 'AbortError');
-    }
-    if (options.segments.length === 0) {
-      return [];
-    }
-
-    let model = this.resolvedOllamaModel;
-    if (!model) {
-      model = await this.ensureOllamaReady(options.signal);
-    }
-
-    const texts = options.segments.map((s) => s.en);
-    const translations = await translateLinesWithOllama({
-      config: this.ollamaConfig,
-      model,
-      texts,
+    const originalCues = this.buildOriginalCues(options.chunkStartSec, options.segments);
+    if (originalCues.length === 0) return [];
+    const translatedTexts = await this.translateLines({
+      texts: originalCues.map((c) => c.en),
       contextBefore: options.contextBefore,
       contextPairs: options.contextPairs,
       signal: options.signal,
     });
-
-    return options.segments.map((seg, idx) => {
-      // Preserve non-Latin source scripts (Japanese, Korean, Chinese, etc.) for multilingual ASR.
-      const cleanEn = stripCaptionArtifacts(seg.en, { stripForeign: false }) || seg.en;
-      const cleanVi =
-        stripCaptionArtifacts(translations[idx] ?? '', { stripForeign: true }) || cleanEn;
-      return {
-        id: `${options.chunkStartSec.toFixed(2)}-${idx}-${seg.start.toFixed(2)}`,
-        start: seg.start,
-        end: seg.end,
-        en: cleanEn,
-        vi: cleanVi,
-      };
-    });
+    return originalCues.map((cue, idx) => ({
+      ...cue,
+      vi: translatedTexts[idx] ?? cue.en,
+      translated: true,
+    }));
   }
 
   cancelLowPriority(): void {

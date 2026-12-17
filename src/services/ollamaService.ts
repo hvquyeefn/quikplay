@@ -385,6 +385,12 @@ export async function translateLinesWithOllama(options: {
   contextBefore?: string[];
   contextPairs?: TranslationContextPair[];
   signal?: AbortSignal;
+  onBatchComplete?: (
+    batchStart: number,
+    batchEnd: number,
+    batchTranslations: string[],
+    rollingContext: TranslationContextPair[],
+  ) => Promise<void> | void;
 }): Promise<string[]> {
   if (options.texts.length === 0) return [];
   // Batch 12 lines per request to halve repeated system-prompt prefill passes on Metal GPU.
@@ -513,12 +519,18 @@ export async function translateLinesWithOllama(options: {
     }
 
     const batchPairs: TranslationContextPair[] = [];
+    const batchResolved: string[] = [];
     for (let i = 0; i < batch.length; i++) {
       const resolvedVi = validated[i] ?? fallbackByBatchIdx[i] ?? batch[i];
       output.push(resolvedVi);
+      batchResolved.push(resolvedVi);
       batchPairs.push({ en: batch[i], vi: resolvedVi });
     }
     rollingPairs = [...rollingPairs, ...batchPairs].slice(-2);
+    if (options.onBatchComplete) {
+      checkAborted(options.signal);
+      await options.onBatchComplete(offset, offset + batch.length, batchResolved, rollingPairs);
+    }
   }
 
   return output;
