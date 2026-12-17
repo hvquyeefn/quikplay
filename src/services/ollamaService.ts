@@ -151,6 +151,9 @@ export async function chatWithOllama(options: {
   model: string;
   messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>;
   maxTokens?: number;
+  temperature?: number;
+  repeatPenalty?: number;
+  repeatLastN?: number;
   signal?: AbortSignal;
 }): Promise<string> {
   const normalizedUrl = normalizeOllamaUrl(options.config.url);
@@ -167,9 +170,10 @@ export async function chatWithOllama(options: {
       stream: false,
       keep_alive: '30m',
       options: {
-        temperature: 0.1,
+        temperature: options.temperature ?? 0.1,
         num_predict: options.maxTokens ?? 520,
-        repeat_penalty: 1.12,
+        repeat_penalty: options.repeatPenalty ?? 1.15,
+        repeat_last_n: options.repeatLastN ?? 128,
       },
     }),
   });
@@ -209,6 +213,171 @@ function isTrivialPassthroughCue(text: string): boolean {
   return !trimmed || /^[\d\s.,!?:;+\-–—…'"()/%$€£¥]+$/.test(trimmed);
 }
 
+function isAbortError(err: unknown): boolean {
+  return (
+    (err instanceof DOMException && err.name === 'AbortError') ||
+    (err instanceof Error && err.name === 'AbortError')
+  );
+}
+
+function checkAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw new DOMException('Aborted', 'AbortError');
+  }
+}
+
+/**
+ * Clamp runaway Whisper word/phrase repetitions (e.g. "no, no, no, no, no") so the
+ * translation prompt doesn't push small local LLMs into Ollama's token repeat limit.
+ */
+function collapseInputRepetitions(text: string, minExtraRepeats = 3): string {
+  const wordRe = new RegExp(`\\b([a-zA-Z'’-]{1,14})(?:[\\s,;]+\\1\\b){${minExtraRepeats},}`, 'gi');
+  const phraseRe = new RegExp(
+    `\\b([a-zA-Z'’-]{1,12}\\s+[a-zA-Z'’-]{1,12})(?:[\\s,;]+\\1\\b){${Math.max(2, minExtraRepeats - 1)},}`,
+    'gi'
+  );
+  return text
+    .replace(phraseRe, '$1, $1')
+    .replace(wordRe, '$1, $1')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+async function translateSingleLineSafe(options: {
+  config: OllamaConfig;
+  model: string;
+  text: string;
+  signal?: AbortSignal;
+}): Promise<string> {
+  checkAborted(options.signal);
+  const attempts: Array<{
+    input: string;
+    temperature: number;
+    repeatPenalty: number;
+    repeatLastN: number;
+  }> = [
+    {
+      input: collapseInputRepetitions(options.text, 3),
+      temperature: 0.15,
+      repeatPenalty: 1.18,
+      repeatLastN: 128,
+    },
+    {
+      input: collapseInputRepetitions(options.text, 2),
+      temperature: 0.45,
+      repeatPenalty: 1.32,
+      repeatLastN: 192,
+    },
+  ];
+
+  for (const attempt of attempts) {
+    checkAborted(options.signal);
+    if (!attempt.input) break;
+    try {
+      const reply = await chatWithOllama({
+        config: options.config,
+        model: options.model,
+        signal: options.signal,
+        maxTokens: 120,
+        temperature: attempt.temperature,
+        repeatPenalty: attempt.repeatPenalty,
+        repeatLastN: attempt.repeatLastN,
+        messages: [
+          {
+            role: 'system',
+            content:
+              'Translate this subtitle line into natural spoken Vietnamese. Output ONLY the Vietnamese text.',
+          },
+          { role: 'user', content: attempt.input },
+        ],
+      });
+      const cleaned = finalizeVietnameseCandidate(reply);
+      if (cleaned) {
+        return cleaned;
+      }
+    } catch (err) {
+      if (isAbortError(err)) throw err;
+    }
+  }
+
+  return stripCaptionArtifacts(collapseInputRepetitions(options.text, 2), { stripForeign: false }) || options.text;
+}
+
+async function translateDistinctBatchWithRecovery(options: {
+  config: OllamaConfig;
+  model: string;
+  lines: string[];
+  contextBlock: string;
+  signal?: AbortSignal;
+}): Promise<Array<string | null>> {
+  checkAborted(options.signal);
+  if (options.lines.length === 0) return [];
+  if (options.lines.length === 1) {
+    return [
+      await translateSingleLineSafe({
+        config: options.config,
+        model: options.model,
+        text: options.lines[0],
+        signal: options.signal,
+      }),
+    ];
+  }
+
+  const sanitizedLines = options.lines.map((line) => collapseInputRepetitions(line, 3) || line);
+  const numberedInput = sanitizedLines.map((line, k) => `[${k + 1}] ${line}`).join('\n');
+  const maxTokens = Math.min(960, sanitizedLines.length * 76 + 48);
+  const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
+    { role: 'system', content: SUBTITLE_TRANSLATOR_SYSTEM_PROMPT },
+    {
+      role: 'user',
+      content: `${options.contextBlock}Translate ${sanitizedLines.length} lines to Vietnamese:\n${numberedInput}`,
+    },
+  ];
+
+  // Try standard deterministic decoding first, then anti-repeat recovery decoding on failure
+  // (e.g. "prediction aborted, token repeat limit reached") before bisecting the batch.
+  const samplerProfiles = [
+    { temperature: 0.1, repeatPenalty: 1.15, repeatLastN: 128 },
+    { temperature: 0.38, repeatPenalty: 1.28, repeatLastN: 192 },
+  ];
+
+  for (const profile of samplerProfiles) {
+    checkAborted(options.signal);
+    try {
+      const assistantText = await chatWithOllama({
+        config: options.config,
+        model: options.model,
+        signal: options.signal,
+        maxTokens,
+        temperature: profile.temperature,
+        repeatPenalty: profile.repeatPenalty,
+        repeatLastN: profile.repeatLastN,
+        messages,
+      });
+      return parseNumberedTranslations(assistantText, sanitizedLines.length);
+    } catch (err) {
+      if (isAbortError(err)) throw err;
+    }
+  }
+
+  const mid = Math.ceil(options.lines.length / 2);
+  const left = await translateDistinctBatchWithRecovery({
+    config: options.config,
+    model: options.model,
+    lines: options.lines.slice(0, mid),
+    contextBlock: options.contextBlock,
+    signal: options.signal,
+  });
+  const right = await translateDistinctBatchWithRecovery({
+    config: options.config,
+    model: options.model,
+    lines: options.lines.slice(mid),
+    contextBlock: '',
+    signal: options.signal,
+  });
+  return [...left, ...right];
+}
+
 export async function translateLinesWithOllama(options: {
   config: OllamaConfig;
   model: string;
@@ -227,9 +396,7 @@ export async function translateLinesWithOllama(options: {
       : (options.contextBefore ?? []).slice(-2).map((en) => ({ en, vi: '' }));
 
   for (let offset = 0; offset < options.texts.length; offset += BATCH_SIZE) {
-    if (options.signal?.aborted) {
-      throw new DOMException('Aborted', 'AbortError');
-    }
+    checkAborted(options.signal);
     const batch = options.texts.slice(offset, offset + BATCH_SIZE);
     const validated: Array<string | null> = new Array(batch.length).fill(null);
     const activeIndices: number[] = [];
@@ -242,10 +409,27 @@ export async function translateLinesWithOllama(options: {
       }
     }
 
-    let parsed: Array<string | null> = [];
+    const fallbackByBatchIdx: Array<string | null> = new Array(batch.length).fill(null);
     const retryIndices: number[] = [];
 
     if (activeIndices.length > 0) {
+      // Deduplicate identical lines within a batch so repeated exclamations aren't echoed into a loop.
+      const distinctLines: string[] = [];
+      const distinctGroups: number[][] = [];
+      const lineToGroup = new Map<string, number>();
+
+      for (const batchIdx of activeIndices) {
+        const key = batch[batchIdx].trim();
+        let groupIdx = lineToGroup.get(key);
+        if (groupIdx === undefined) {
+          groupIdx = distinctLines.length;
+          lineToGroup.set(key, groupIdx);
+          distinctLines.push(batch[batchIdx]);
+          distinctGroups.push([]);
+        }
+        distinctGroups[groupIdx].push(batchIdx);
+      }
+
       const contextBlock =
         rollingPairs.length > 0
           ? `Context (do NOT output):\n${rollingPairs
@@ -253,47 +437,47 @@ export async function translateLinesWithOllama(options: {
               .join('\n')}\n\n`
           : '';
 
-      const numberedInput = activeIndices.map((srcIdx, k) => `[${k + 1}] ${batch[srcIdx]}`).join('\n');
-      const assistantText = await chatWithOllama({
+      const distinctParsed = await translateDistinctBatchWithRecovery({
         config: options.config,
         model: options.model,
+        lines: distinctLines,
+        contextBlock,
         signal: options.signal,
-        maxTokens: Math.min(960, activeIndices.length * 76 + 48),
-        messages: [
-          { role: 'system', content: SUBTITLE_TRANSLATOR_SYSTEM_PROMPT },
-          {
-            role: 'user',
-            content: `${contextBlock}Translate ${activeIndices.length} lines to Vietnamese:\n${numberedInput}`,
-          },
-        ],
       });
 
-      parsed = parseNumberedTranslations(assistantText, activeIndices.length);
-      for (let k = 0; k < activeIndices.length; k++) {
-        const batchIdx = activeIndices[k];
-        const candidate = parsed[k];
+      for (let g = 0; g < distinctLines.length; g++) {
+        const candidate = distinctParsed[g];
         const cleaned = candidate ? finalizeVietnameseCandidate(candidate) : null;
-        if (cleaned && !isLikelyUntranslatedEnglish(cleaned, batch[batchIdx])) {
-          validated[batchIdx] = cleaned;
-        } else {
-          retryIndices.push(batchIdx);
+        const isGood = Boolean(cleaned && !isLikelyUntranslatedEnglish(cleaned, distinctLines[g]));
+        for (const batchIdx of distinctGroups[g]) {
+          if (cleaned) {
+            fallbackByBatchIdx[batchIdx] = cleaned;
+          }
+          if (isGood && cleaned) {
+            validated[batchIdx] = cleaned;
+          } else {
+            retryIndices.push(batchIdx);
+          }
         }
       }
     }
 
-    // If multiple lines failed validation, retry them together in ONE compact call instead of N sequential calls.
+    // If multiple distinct lines failed validation, retry them together in ONE compact call.
     let remainingRetries = retryIndices;
     if (remainingRetries.length >= 2) {
-      if (options.signal?.aborted) {
-        throw new DOMException('Aborted', 'AbortError');
-      }
+      checkAborted(options.signal);
       try {
-        const retryInput = remainingRetries.map((bIdx, k) => `[${k + 1}] ${batch[bIdx]}`).join('\n');
+        const retryInput = remainingRetries
+          .map((bIdx, k) => `[${k + 1}] ${collapseInputRepetitions(batch[bIdx], 2) || batch[bIdx]}`)
+          .join('\n');
         const batchRetryText = await chatWithOllama({
           config: options.config,
           model: options.model,
           signal: options.signal,
           maxTokens: Math.min(480, remainingRetries.length * 80 + 32),
+          temperature: 0.25,
+          repeatPenalty: 1.25,
+          repeatLastN: 160,
           messages: [
             { role: 'system', content: SUBTITLE_TRANSLATOR_SYSTEM_PROMPT },
             {
@@ -315,44 +499,22 @@ export async function translateLinesWithOllama(options: {
         }
         remainingRetries = stillFailed;
       } catch (err) {
-        if (err instanceof DOMException && err.name === 'AbortError') throw err;
+        if (isAbortError(err)) throw err;
       }
     }
 
     for (const idx of remainingRetries) {
-      if (options.signal?.aborted) {
-        throw new DOMException('Aborted', 'AbortError');
-      }
-      try {
-        const singleReply = await chatWithOllama({
-          config: options.config,
-          model: options.model,
-          signal: options.signal,
-          maxTokens: 110,
-          messages: [
-            {
-              role: 'system',
-              content:
-                'Translate this subtitle line into natural spoken Vietnamese. Output ONLY the Vietnamese text.',
-            },
-            { role: 'user', content: batch[idx] },
-          ],
-        });
-        const singleCleaned = finalizeVietnameseCandidate(singleReply);
-        if (singleCleaned) {
-          validated[idx] = singleCleaned;
-        }
-      } catch (err) {
-        if (err instanceof DOMException && err.name === 'AbortError') throw err;
-      }
+      validated[idx] = await translateSingleLineSafe({
+        config: options.config,
+        model: options.model,
+        text: batch[idx],
+        signal: options.signal,
+      });
     }
 
     const batchPairs: TranslationContextPair[] = [];
     for (let i = 0; i < batch.length; i++) {
-      const activePos = activeIndices.indexOf(i);
-      const fallbackParsed =
-        activePos >= 0 && parsed[activePos] ? finalizeVietnameseCandidate(parsed[activePos]!) : null;
-      const resolvedVi = validated[i] ?? fallbackParsed ?? batch[i];
+      const resolvedVi = validated[i] ?? fallbackByBatchIdx[i] ?? batch[i];
       output.push(resolvedVi);
       batchPairs.push({ en: batch[i], vi: resolvedVi });
     }
