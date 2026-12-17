@@ -421,6 +421,17 @@ def _split_long_segment_fast(
     and interpolates timing proportionally by character length (zero DTW GPU overhead).
     """
     text = str(seg.get("text") or "").strip()
+    if not text:
+        return []
+    # Clamp pathological Whisper repetition loops (e.g. "no, no, no, no, no") before chunk splitting.
+    text = re.sub(r"\b([a-zA-Z'’-]{1,14})(?:[\s,;]+\1\b){3,}", r"\1, \1", text, flags=re.IGNORECASE)
+    text = re.sub(
+        r"\b([a-zA-Z'’-]{1,12}\s+[a-zA-Z'’-]{1,12})(?:[\s,;]+\1\b){2,}",
+        r"\1, \1",
+        text,
+        flags=re.IGNORECASE,
+    )
+    text = re.sub(r"\s+", " ", text).strip()
     if not text or HALLUCINATION_RE.match(text):
         return []
 
