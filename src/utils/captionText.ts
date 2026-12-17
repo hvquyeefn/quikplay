@@ -12,12 +12,18 @@ const VI_DIACRITIC_RE =
   /[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i;
 
 const EN_STOPWORD_RE =
-  /\b(?:the|this|that|these|those|what|where|when|why|how|who|which|with|from|into|about|because|really|just|like|you|your|they|their|them|have|has|had|been|were|are|was|is|am|will|would|could|should|can't|don't|didn't|won't|isn't|aren't|it's|i'm|we're|you're|they're|there|here|going|want|know|think|right|now|very|please|thank|thanks|welcome|something|anything|everything|nothing|actually|literally)\b/i;
+  /\b(?:the|this|that|these|those|what|where|when|why|how|who|which|with|from|into|about|because|really|just|like|you|your|yours|they|their|them|have|has|had|been|were|are|was|is|am|will|would|could|should|can't|cannot|don't|didn't|doesn't|won't|wouldn't|couldn't|shouldn't|isn't|aren't|wasn't|weren't|it's|i'm|we're|you're|they're|that's|what's|let's|there|here|going|gonna|wanna|gotta|want|know|think|right|now|very|please|thank|thanks|welcome|something|anything|everything|nothing|actually|literally|yes|yeah|yep|nope|wait|stop|come|look|listen|help|sorry|sure|maybe|never|always|good|great|fine|better|again|still|already|before|after|away|back|down|out|over|more|much|some|time|people|need|make|take|give|tell|mean|feel|keep|leave|stay|hurt|love|hate|fuck|fucking|shit|damn|hell|bitch|god|omg|baby|honey|darling|sweetheart)\b/i;
 
-const SHORT_EN_FUNCTION_RE = /^(?:is|am|be|to|of|in|on|at|we|he|it|my|do|go|no|so|up|if|as|or|by|an)$/i;
+const SHORT_EN_UNTRANSLATED_WORD_RE =
+  /^(?:yes|no|why|who|how|now|run|hey|out|god|sir|mom|mum|dad|man|boy|bro|sis|try|ask|see|get|let|put|say|use|way|day|new|old|big|bad|hot|sad|mad|far|low|end|yet|too|not|all|any|few|own|off)$/i;
+
+const ALLOWED_PASSTHROUGH_SHORT_RE =
+  /^(?:ok|okay|hmm+|uh+|um+|ah+|oh+|eh+|ha+|haha+|hehe+|wow|whoa|ooh+|aah+|shh+|psst|amen|bravo|aloha|ciao|halo)$/i;
+
+const SHORT_EN_FUNCTION_RE = /^(?:is|am|be|to|of|in|on|at|we|he|it|my|do|go|no|so|up|if|as|or|by|an|me|us)$/i;
 
 const TRANSLATOR_PREFIX_RE =
-  /^(?:here\s+(?:is|are)\s+(?:the\s+)?(?:vietnamese\s+)?translations?|dưới\s+đây\s+là\s+(?:bản\s+)?dịch|translation|vietnamese|tiếng\s*việt|bản\s*dịch|dịch\s*nghĩa|dịch)\s*[:\-–]\s*/i;
+  /^(?:here\s+(?:is|are)\s+(?:the\s+)?(?:vietnamese\s+)?translations?|dưới\s+đây\s+là\s+(?:bản\s+)?dịch|translation|vietnamese|tiếng\s*việt|bản\s*dịch|dịch\s*nghĩa|dịch|câu\s*dịch|trả\s*lời)\s*[:\-–]\s*/i;
 
 const PROMPT_LEAK_RE =
   /^(?:previous\s+(?:context|dialogue)|recent\s+context|context\s*\(|do\s+not\s+(?:translate|output)|translate\s+(?:these|every|this)\b|output\s+(?:only|strictly)\b|dưới\s+đây\s+là\s+bản\s+dịch|here\s+(?:is|are)\s+(?:the\s+)?translation)/i;
@@ -105,10 +111,47 @@ export function stripCaptionArtifacts(
   return s;
 }
 
+export function collapseRepeatedVietnameseWords(text: string): string {
+  // Turn "Không không không!" -> "Không, không!" instead of failing validation and reverting to English.
+  return text
+    .replace(
+      /\b([\p{L}\p{N}]{2,14})\s+\1(?:\s+\1)+\b/giu,
+      (_m, w: string) => `${w}, ${w.toLowerCase()}`,
+    )
+    .replace(
+      /\b([\p{L}\p{N}]{1,12}\s+[\p{L}\p{N}]{1,12})(?:[\s,;]+\1\b){2,}/giu,
+      (_m, phrase: string) => `${phrase}, ${phrase.toLowerCase()}`,
+    )
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function polishVietnameseSubtitle(
+  raw: string,
+  options: { isContinuation?: boolean } = {},
+): string {
+  let s = collapseRepeatedVietnameseWords(raw);
+  if (!s) return s;
+
+  // Smooth common stiff literal translation calques into natural spoken Vietnamese.
+  s = s
+    .replace(/\brằng\s+là\b/gi, 'là')
+    .replace(/\bmột\s+cách\s+(nhanh\s+chóng|chậm\s+rãi|cẩn\s+thận|thật\s+sự)\b/gi, '$1')
+    .replace(/\s+([.,!?;:])/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!s) return s;
+  if (options.isContinuation && /^[\p{Ll}]/u.test(s)) {
+    return s;
+  }
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
 export function hasExcessiveRepetition(text: string): boolean {
-  if (/\b(\w+)(?:\s+\1\b){3,}/i.test(text)) return true;
-  if (/\b([\p{L}\p{N}]{2,})(?:\s+\1\b){2,}/iu.test(text)) return true;
-  if (/([^\s]{2,12})(?:\s*\1){3,}/i.test(text)) return true;
+  if (/\b(\w+)(?:\s+\1\b){4,}/i.test(text)) return true;
+  if (/\b([\p{L}\p{N}]{2,})(?:\s+\1\b){3,}/iu.test(text)) return true;
+  if (/([^\s]{3,14})(?:\s*\1){3,}/i.test(text)) return true;
   return false;
 }
 
@@ -134,10 +177,21 @@ export function isLikelyUntranslatedEnglish(candidateVi: string, sourceEn: strin
   const viTokens = normVi.split(' ').filter(Boolean);
 
   if (normVi === normEn) {
-    // Allow identical single tokens only if numeric/short universal exclamations like "OK".
+    if (ALLOWED_PASSTHROUGH_SHORT_RE.test(normVi)) return false;
     if (enTokens.length >= 2) return true;
-    if (enTokens.length === 1 && enTokens[0].length >= 4 && !/^\d+$/.test(enTokens[0])) {
-      return true;
+    if (enTokens.length === 1) {
+      const tok = enTokens[0];
+      if (/^\d+$/.test(tok)) return false;
+      if (SHORT_EN_UNTRANSLATED_WORD_RE.test(tok) || EN_STOPWORD_RE.test(tok)) {
+        return true;
+      }
+      // Single capitalized proper name (e.g. "Michael!", "Sarah?") can legitimately match sourceEn.
+      const isCapitalizedName =
+        /^[A-Z][a-z]{2,}$/.test(cleanEn.replace(/[^A-Za-z]/g, '')) &&
+        !EN_STOPWORD_RE.test(tok) &&
+        !SHORT_EN_UNTRANSLATED_WORD_RE.test(tok);
+      if (isCapitalizedName) return false;
+      if (tok.length >= 4) return true;
     }
   }
 
@@ -183,12 +237,12 @@ export function parseNumberedTranslations(
 
   for (const line of lines) {
     if (PROMPT_LEAK_RE.test(line)) continue;
-    // Accept "[1] text", "[1]: text", "1. text", "1) text", "1: text", "- [1] text", "**[1]** text"
+    // Accept "[1] text", "[#1] text", "[1]: text", "1. text", "1) text", "- [1] text", "**[1]** text"
     const bracketMatch =
-      /^(?:[-*•]\s*)?(?:\*\*)?\[(\d{1,3})\](?:\*\*)?\s*(?:[:.\-)]\s*)?(.+)$/.exec(line);
+      /^(?:[-*•]\s*)?(?:\*\*)?\[#?(\d{1,3})\](?:\*\*)?\s*(?:[:.\-–)]\s*)?(.+)$/.exec(line);
     const plainMatch = bracketMatch
       ? null
-      : /^(?:[-*•]\s*)?(?:\*\*)?(\d{1,3})(?:\*\*)?\s*[:.\-)]\s*(.+)$/.exec(line);
+      : /^(?:[-*•]\s*)?(?:\*\*)?#?(\d{1,3})(?:\*\*)?\s*[:.\-–)]\s*(.+)$/.exec(line);
     const match = bracketMatch ?? plainMatch;
     if (match) {
       const num = Number(match[1]);
