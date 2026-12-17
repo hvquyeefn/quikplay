@@ -20,6 +20,7 @@ import {
   stopOllamaServer,
   translateLinesWithOllama,
   type OllamaConfig,
+  type SubtitleCueTiming,
   type TranslationContextPair,
 } from './ollamaService';
 
@@ -330,6 +331,7 @@ class CaptionWorkerClient {
 
   async translateLines(options: {
     texts: string[];
+    timings?: SubtitleCueTiming[];
     contextBefore?: string[];
     contextPairs?: TranslationContextPair[];
     signal?: AbortSignal;
@@ -356,6 +358,7 @@ class CaptionWorkerClient {
       config: this.ollamaConfig,
       model,
       texts: options.texts,
+      timings: options.timings,
       contextBefore: options.contextBefore,
       contextPairs: options.contextPairs,
       signal: options.signal,

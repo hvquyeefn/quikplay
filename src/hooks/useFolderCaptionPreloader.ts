@@ -832,10 +832,10 @@ export function useFolderCaptionPreloader({
               throw new DOMException('Aborted', 'AbortError');
             }
 
-            // Preserve dialogue continuity from up to 2 already-translated cues prior to resume point.
+            // Preserve dialogue continuity from up to 5 already-translated cues prior to resume point.
             const initialContextPairs: Array<{ en: string; vi: string }> = [];
             for (
-              let i = Math.max(0, pendingIndices[0] - 2);
+              let i = Math.max(0, pendingIndices[0] - 5);
               i < pendingIndices[0];
               i++
             ) {
@@ -848,6 +848,10 @@ export function useFolderCaptionPreloader({
             const phase2StartAt = Date.now();
             await captionWorkerClient.translateLines({
               texts: pendingIndices.map((idx) => cues[idx].en),
+              timings: pendingIndices.map((idx) => ({
+                start: cues[idx].start,
+                end: cues[idx].end,
+              })),
               contextPairs: initialContextPairs,
               signal: itemController.signal,
               onBatchComplete: async (batchStart, batchEnd, cleanBatchVi) => {

@@ -3,6 +3,7 @@ import {
   hasExcessiveRepetition,
   isLikelyUntranslatedEnglish,
   parseNumberedTranslations,
+  polishVietnameseSubtitle,
   stripCaptionArtifacts,
 } from '../utils/captionText';
 
@@ -171,9 +172,11 @@ export async function chatWithOllama(options: {
       keep_alive: '30m',
       options: {
         temperature: options.temperature ?? 0.1,
-        num_predict: options.maxTokens ?? 520,
-        repeat_penalty: options.repeatPenalty ?? 1.15,
-        repeat_last_n: options.repeatLastN ?? 128,
+        top_p: 0.9,
+        num_ctx: 4096,
+        num_predict: options.maxTokens ?? 560,
+        repeat_penalty: options.repeatPenalty ?? 1.03,
+        repeat_last_n: options.repeatLastN ?? 32,
       },
     }),
   });
@@ -188,13 +191,16 @@ export async function chatWithOllama(options: {
   return typeof data.message?.content === 'string' ? data.message.content : '';
 }
 
-function finalizeVietnameseCandidate(raw: string): string | null {
+function finalizeVietnameseCandidate(
+  raw: string,
+  options: { isContinuation?: boolean } = {},
+): string | null {
   if (!raw || containsForeignScript(raw)) return null;
   const cleaned = stripCaptionArtifacts(raw, { stripForeign: true });
-  if (!cleaned || hasExcessiveRepetition(cleaned)) return null;
-  const deduped = cleaned.replace(/(\b[\p{L}\p{N}]+\b[.,!?]*)(?:\s+\1){2,}/giu, '$1').trim();
-  if (!deduped) return null;
-  return deduped.charAt(0).toUpperCase() + deduped.slice(1);
+  if (!cleaned) return null;
+  const polished = polishVietnameseSubtitle(cleaned, options);
+  if (!polished || hasExcessiveRepetition(polished)) return null;
+  return polished;
 }
 
 export interface TranslationContextPair {
@@ -202,11 +208,27 @@ export interface TranslationContextPair {
   vi: string;
 }
 
+export interface SubtitleCueTiming {
+  start: number;
+  end: number;
+}
+
 const SUBTITLE_TRANSLATOR_SYSTEM_PROMPT =
-  'Multilingual-to-Vietnamese movie subtitle translator.\n' +
-  'Rules: Translate every line into natural spoken Vietnamese matching context pronouns (anh/em, tôi/bạn, ông/bà). ' +
-  'Output ONLY numbered lines [1]..[N]. No English/CJK leftovers, no notes, no added parentheses.\n' +
-  'Example:\n[1] Nhanh lên, chúng ta phải đi ngay.\n[2] Anh nói thật đấy à?';
+  'Bạn là biên dịch viên phụ đề phim chuyên nghiệp sang tiếng Việt.\n' +
+  'Quy tắc bắt buộc:\n' +
+  '1. Tiếng Việt chuẩn ngữ pháp, tự nhiên như lời thoại phim thật, trôi chảy, đúng sắc thái cảm xúc; không dịch word-by-word ngô nghê.\n' +
+  '2. Xưng hô NHẤT QUÁN xuyên suốt cuộc hội thoại dựa theo Hướng dẫn ngữ cảnh và các câu trước (ví dụ cặp đôi dùng cố định "anh - em", bạn bè "cậu - tớ", trang trọng "tôi - anh/cô"). TUYỆT ĐỐI không tự ý nhảy đổi xưng hô (như đang "anh - em" lại đổi sang "mày - tao" hay "cậu - tôi") trong cùng cảnh.\n' +
+  '3. Câu bị tách làm nhiều dòng: giữ đúng ngôi chủ ngữ (I/you) nối tiếp từ dòng ngay trước và không tự chấm câu sớm ở dòng đầu; nhưng dòng [k] CHỈ dịch đúng phần từ thuộc dòng [k], tuyệt đối không gộp 2 dòng làm 1 và không bỏ sót số thứ tự.\n' +
+  '4. Dịch trọn vẹn mọi từ/thán từ và cách gọi thân mật tiếng Anh (Yes -> Vâng/Ừ, Right -> Đúng vậy/Ừ, Oh my god -> Trời ơi, Honey/Baby/Sweetheart -> Em yêu/Anh yêu/Cưng). Chỉ giữ nguyên tên riêng thật của nhân vật/địa danh (như Michael, Sarah).\n' +
+  '5. CHỈ xuất danh sách đánh số [1]..[N] bằng tiếng Việt, không giải thích, không thêm ghi chú ngoặc đơn.\n' +
+  'Ví dụ:\n[1] Đợi đã nào em yêu! Em định đi đâu thế?\n[2] Em ra ngoài hít thở chút không khí trong lành thôi, Michael.';
+
+const STYLE_GUIDE_SYSTEM_PROMPT =
+  'Đọc các câu thoại mẫu trong phim và tóm tắt hướng dẫn dịch tiếng Việt thật ngắn gọn (tối đa 3 dòng):\n' +
+  '- Bối cảnh & giọng điệu: <tình cảm / đời thường / căng thẳng / hài...>\n' +
+  '- Xưng hô cố định: <chọn 1 cặp xưng hô tự nhiên nhất cho cảnh này, ví dụ: nam "anh" - nữ "em">\n' +
+  '- Tên riêng: <tên nhân vật cần giữ nguyên>\n' +
+  'Chỉ xuất đúng 3 dòng gạch đầu dòng trên.';
 
 function isTrivialPassthroughCue(text: string): boolean {
   const trimmed = text.trim();
@@ -234,7 +256,7 @@ function collapseInputRepetitions(text: string, minExtraRepeats = 3): string {
   const wordRe = new RegExp(`\\b([a-zA-Z'’-]{1,14})(?:[\\s,;]+\\1\\b){${minExtraRepeats},}`, 'gi');
   const phraseRe = new RegExp(
     `\\b([a-zA-Z'’-]{1,12}\\s+[a-zA-Z'’-]{1,12})(?:[\\s,;]+\\1\\b){${Math.max(2, minExtraRepeats - 1)},}`,
-    'gi'
+    'gi',
   );
   return text
     .replace(phraseRe, '$1, $1')
@@ -243,33 +265,197 @@ function collapseInputRepetitions(text: string, minExtraRepeats = 3): string {
     .trim();
 }
 
+function isMidSentenceContinuation(
+  prevText: string | undefined,
+  curText: string,
+  prevTiming?: SubtitleCueTiming,
+  curTiming?: SubtitleCueTiming,
+): boolean {
+  if (!prevText) return false;
+  if (prevTiming && curTiming && curTiming.start - prevTiming.end > 1.6) {
+    return false;
+  }
+  const prevTrim = prevText.trim();
+  const curTrim = curText.trim();
+  if (!prevTrim || !curTrim) return false;
+  if (/[.!?…。！？]["')\]}]*$/.test(prevTrim)) return false;
+  return /^[\p{Ll}]/u.test(curTrim);
+}
+
+function sampleRepresentativeLines(texts: string[], maxSamples = 24): string[] {
+  const candidates = texts
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 6 && !isTrivialPassthroughCue(t));
+  if (candidates.length <= maxSamples) return candidates;
+  const sampled: string[] = [];
+  const step = (candidates.length - 1) / (maxSamples - 1);
+  for (let i = 0; i < maxSamples; i++) {
+    sampled.push(candidates[Math.round(i * step)]);
+  }
+  return sampled;
+}
+
+async function inferVideoStyleGuide(options: {
+  config: OllamaConfig;
+  model: string;
+  texts: string[];
+  contextPairs?: TranslationContextPair[];
+  signal?: AbortSignal;
+}): Promise<string> {
+  if (options.texts.length < 6) return '';
+  const sampled = sampleRepresentativeLines(options.texts, 24);
+  if (sampled.length < 4) return '';
+
+  checkAborted(options.signal);
+  try {
+    const existingContext =
+      options.contextPairs && options.contextPairs.length > 0
+        ? `Established pairs:\n${options.contextPairs
+            .slice(-3)
+            .map((p) => `- "${p.en}" => "${p.vi}"`)
+            .join('\n')}\n\n`
+        : '';
+    const raw = await chatWithOllama({
+      config: options.config,
+      model: options.model,
+      signal: options.signal,
+      maxTokens: 150,
+      temperature: 0.1,
+      messages: [
+        { role: 'system', content: STYLE_GUIDE_SYSTEM_PROMPT },
+        {
+          role: 'user',
+          content: `${existingContext}Sample dialogue lines across the video:\n${sampled
+            .map((l) => `- ${l}`)
+            .join('\n')}`,
+        },
+      ],
+    });
+    const cleanLines = raw
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => l.length >= 4 && !/^\[\d+\]/.test(l))
+      .slice(0, 4);
+    if (cleanLines.length === 0) return '';
+    return cleanLines.join('\n').slice(0, 320);
+  } catch (err) {
+    if (isAbortError(err)) throw err;
+    return '';
+  }
+}
+
+function hasSuspiciousBatchMisalignment(
+  sources: string[],
+  parsed: Array<string | null>,
+): boolean {
+  if (sources.length < 4) return false;
+  let missingCount = 0;
+  for (let i = 0; i < sources.length; i++) {
+    if (!parsed[i] || !parsed[i]!.trim()) {
+      missingCount++;
+    }
+  }
+  // A missing numbered line in a >=4-line batch strongly indicates the LLM merged 2 lines and shifted indices.
+  if (missingCount > 0) {
+    return true;
+  }
+
+  for (let i = 0; i < sources.length - 1; i++) {
+    const sA = sources[i].trim();
+    const sB = sources[i + 1].trim();
+    const tA = (parsed[i] ?? '').trim();
+    const tB = (parsed[i + 1] ?? '').trim();
+    if (sA.length >= 44 && sB.length <= 9 && tA.length <= 7 && tB.length >= 34) {
+      return true;
+    }
+    if (sB.length >= 44 && sA.length <= 9 && tB.length <= 7 && tA.length >= 34) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function buildBatchContextHeader(opts: {
+  styleGuide: string;
+  rollingPairs: TranslationContextPair[];
+  upcomingLines: string[];
+}): string {
+  const parts: string[] = [];
+  if (opts.styleGuide) {
+    parts.push(`Video Style & Pronoun Guide:\n${opts.styleGuide}`);
+  }
+  if (opts.rollingPairs.length > 0) {
+    parts.push(
+      `Preceding dialogue (for pronoun/sentence continuity, do NOT output):\n${opts.rollingPairs
+        .map((p) => (p.vi ? `- "${p.en}" => "${p.vi}"` : `- "${p.en}"`))
+        .join('\n')}`,
+    );
+  }
+  if (opts.upcomingLines.length > 0) {
+    parts.push(
+      `Upcoming lookahead (for split-sentence grammar only, do NOT translate yet):\n${opts.upcomingLines
+        .map((l) => `- "${l}"`)
+        .join('\n')}`,
+    );
+  }
+  return parts.length > 0 ? `${parts.join('\n\n')}\n\n` : '';
+}
+
 async function translateSingleLineSafe(options: {
   config: OllamaConfig;
   model: string;
   text: string;
+  styleGuide?: string;
+  recentPairs?: TranslationContextPair[];
+  nextLine?: string;
+  isContinuation?: boolean;
   signal?: AbortSignal;
 }): Promise<string> {
   checkAborted(options.signal);
+  const contextNoteParts: string[] = [];
+  if (options.styleGuide) {
+    contextNoteParts.push(`Style guide:\n${options.styleGuide}`);
+  }
+  if (options.recentPairs && options.recentPairs.length > 0) {
+    contextNoteParts.push(
+      `Previous lines (do NOT output):\n${options.recentPairs
+        .slice(-3)
+        .map((p) => (p.vi ? `- "${p.en}" => "${p.vi}"` : `- "${p.en}"`))
+        .join('\n')}`,
+    );
+  }
+  if (options.nextLine) {
+    contextNoteParts.push(`Next line lookahead (do NOT translate): "${options.nextLine}"`);
+  }
+  const contextPrefix =
+    contextNoteParts.length > 0 ? `${contextNoteParts.join('\n')}\n\n` : '';
+
   const attempts: Array<{
     input: string;
+    systemPrompt: string;
     temperature: number;
     repeatPenalty: number;
     repeatLastN: number;
   }> = [
     {
-      input: collapseInputRepetitions(options.text, 3),
-      temperature: 0.15,
-      repeatPenalty: 1.18,
-      repeatLastN: 128,
+      input: collapseInputRepetitions(options.text, 3) || options.text,
+      systemPrompt:
+        'Dịch câu phụ đề phim này sang tiếng Việt tự nhiên, chuẩn ngữ pháp, giữ đúng xưng hô theo ngữ cảnh. Chỉ xuất đúng câu tiếng Việt, không giải thích.',
+      temperature: 0.12,
+      repeatPenalty: 1.04,
+      repeatLastN: 32,
     },
     {
-      input: collapseInputRepetitions(options.text, 2),
-      temperature: 0.45,
-      repeatPenalty: 1.32,
-      repeatLastN: 192,
+      input: collapseInputRepetitions(options.text, 2) || options.text,
+      systemPrompt:
+        'Dịch câu thoại phim sang tiếng Việt tự nhiên đời thường, đúng ngữ cảnh xưng hô. BẮT BUỘC dịch hết sang tiếng Việt (không để sót từ tiếng Anh thông thường như Yes/No/Wait/What). Chỉ xuất đúng 1 dòng tiếng Việt.',
+      temperature: 0.38,
+      repeatPenalty: 1.25,
+      repeatLastN: 128,
     },
   ];
 
+  let lastCleaned: string | null = null;
   for (const attempt of attempts) {
     checkAborted(options.signal);
     if (!attempt.input) break;
@@ -278,36 +464,48 @@ async function translateSingleLineSafe(options: {
         config: options.config,
         model: options.model,
         signal: options.signal,
-        maxTokens: 120,
+        maxTokens: 130,
         temperature: attempt.temperature,
         repeatPenalty: attempt.repeatPenalty,
         repeatLastN: attempt.repeatLastN,
         messages: [
+          { role: 'system', content: attempt.systemPrompt },
           {
-            role: 'system',
-            content:
-              'Translate this subtitle line into natural spoken Vietnamese. Output ONLY the Vietnamese text.',
+            role: 'user',
+            content: contextPrefix
+              ? `${contextPrefix}Translate this line to Vietnamese:\n${attempt.input}`
+              : attempt.input,
           },
-          { role: 'user', content: attempt.input },
         ],
       });
-      const cleaned = finalizeVietnameseCandidate(reply);
+      const cleaned = finalizeVietnameseCandidate(reply, {
+        isContinuation: options.isContinuation,
+      });
       if (cleaned) {
-        return cleaned;
+        lastCleaned = cleaned;
+        if (!isLikelyUntranslatedEnglish(cleaned, attempt.input)) {
+          return cleaned;
+        }
       }
     } catch (err) {
       if (isAbortError(err)) throw err;
     }
   }
 
-  return stripCaptionArtifacts(collapseInputRepetitions(options.text, 2), { stripForeign: false }) || options.text;
+  return (
+    lastCleaned ??
+    (stripCaptionArtifacts(collapseInputRepetitions(options.text, 2), { stripForeign: false }) ||
+      options.text)
+  );
 }
 
 async function translateDistinctBatchWithRecovery(options: {
   config: OllamaConfig;
   model: string;
   lines: string[];
-  contextBlock: string;
+  styleGuide: string;
+  rollingPairs: TranslationContextPair[];
+  upcomingLines: string[];
   signal?: AbortSignal;
 }): Promise<Array<string | null>> {
   checkAborted(options.signal);
@@ -318,6 +516,9 @@ async function translateDistinctBatchWithRecovery(options: {
         config: options.config,
         model: options.model,
         text: options.lines[0],
+        styleGuide: options.styleGuide,
+        recentPairs: options.rollingPairs,
+        nextLine: options.upcomingLines[0],
         signal: options.signal,
       }),
     ];
@@ -325,22 +526,26 @@ async function translateDistinctBatchWithRecovery(options: {
 
   const sanitizedLines = options.lines.map((line) => collapseInputRepetitions(line, 3) || line);
   const numberedInput = sanitizedLines.map((line, k) => `[${k + 1}] ${line}`).join('\n');
-  const maxTokens = Math.min(960, sanitizedLines.length * 76 + 48);
+  const contextHeader = buildBatchContextHeader({
+    styleGuide: options.styleGuide,
+    rollingPairs: options.rollingPairs,
+    upcomingLines: options.upcomingLines,
+  });
+  const maxTokens = Math.min(960, sanitizedLines.length * 80 + 56);
   const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
     { role: 'system', content: SUBTITLE_TRANSLATOR_SYSTEM_PROMPT },
     {
       role: 'user',
-      content: `${options.contextBlock}Translate ${sanitizedLines.length} lines to Vietnamese:\n${numberedInput}`,
+      content: `${contextHeader}Translate all ${sanitizedLines.length} numbered lines [1]..[${sanitizedLines.length}] to Vietnamese:\n${numberedInput}`,
     },
   ];
 
-  // Try standard deterministic decoding first, then anti-repeat recovery decoding on failure
-  // (e.g. "prediction aborted, token repeat limit reached") before bisecting the batch.
   const samplerProfiles = [
-    { temperature: 0.1, repeatPenalty: 1.15, repeatLastN: 128 },
-    { temperature: 0.38, repeatPenalty: 1.28, repeatLastN: 192 },
+    { temperature: 0.1, repeatPenalty: 1.03, repeatLastN: 32 },
+    { temperature: 0.35, repeatPenalty: 1.25, repeatLastN: 128 },
   ];
 
+  let bestPartial: Array<string | null> | null = null;
   for (const profile of samplerProfiles) {
     checkAborted(options.signal);
     try {
@@ -354,25 +559,45 @@ async function translateDistinctBatchWithRecovery(options: {
         repeatLastN: profile.repeatLastN,
         messages,
       });
-      return parseNumberedTranslations(assistantText, sanitizedLines.length);
+      const parsed = parseNumberedTranslations(assistantText, sanitizedLines.length);
+      if (!hasSuspiciousBatchMisalignment(sanitizedLines, parsed)) {
+        return parsed;
+      }
+      bestPartial = parsed;
     } catch (err) {
       if (isAbortError(err)) throw err;
     }
   }
 
+  // If a small 2-3 line slice still had a missing tag, return bestPartial so individual retry fills it;
+  // for >= 4 lines, bisect in half to guarantee zero off-by-one line-shift misalignment!
+  if (options.lines.length < 4 && bestPartial) {
+    return bestPartial;
+  }
+
   const mid = Math.ceil(options.lines.length / 2);
+  const leftLines = options.lines.slice(0, mid);
+  const rightLines = options.lines.slice(mid);
   const left = await translateDistinctBatchWithRecovery({
     config: options.config,
     model: options.model,
-    lines: options.lines.slice(0, mid),
-    contextBlock: options.contextBlock,
+    lines: leftLines,
+    styleGuide: options.styleGuide,
+    rollingPairs: options.rollingPairs,
+    upcomingLines: rightLines.slice(0, 2),
     signal: options.signal,
   });
+  const leftContextPairs: TranslationContextPair[] = leftLines.map((en, idx) => ({
+    en,
+    vi: left[idx] ?? '',
+  }));
   const right = await translateDistinctBatchWithRecovery({
     config: options.config,
     model: options.model,
-    lines: options.lines.slice(mid),
-    contextBlock: '',
+    lines: rightLines,
+    styleGuide: options.styleGuide,
+    rollingPairs: [...options.rollingPairs, ...leftContextPairs].slice(-5),
+    upcomingLines: options.upcomingLines,
     signal: options.signal,
   });
   return [...left, ...right];
@@ -382,6 +607,8 @@ export async function translateLinesWithOllama(options: {
   config: OllamaConfig;
   model: string;
   texts: string[];
+  timings?: SubtitleCueTiming[];
+  styleGuide?: string;
   contextBefore?: string[];
   contextPairs?: TranslationContextPair[];
   signal?: AbortSignal;
@@ -393,19 +620,60 @@ export async function translateLinesWithOllama(options: {
   ) => Promise<void> | void;
 }): Promise<string[]> {
   if (options.texts.length === 0) return [];
-  // Batch 12 lines per request to halve repeated system-prompt prefill passes on Metal GPU.
-  const BATCH_SIZE = 12;
+  // Batch 10 lines with 5 rolling context pairs + 2 lookahead lines + video style guide
+  // maximizes per-line attention accuracy & tag fidelity on gemma3:4b while staying fast on Metal.
+  const BATCH_SIZE = 10;
   const output: string[] = [];
   let rollingPairs: TranslationContextPair[] =
     options.contextPairs && options.contextPairs.length > 0
-      ? options.contextPairs.slice(-2)
-      : (options.contextBefore ?? []).slice(-2).map((en) => ({ en, vi: '' }));
+      ? options.contextPairs.slice(-5)
+      : (options.contextBefore ?? []).slice(-5).map((en) => ({ en, vi: '' }));
+
+  const resolvedStyleGuide =
+    options.styleGuide !== undefined
+      ? options.styleGuide
+      : await inferVideoStyleGuide({
+          config: options.config,
+          model: options.model,
+          texts: options.texts,
+          contextPairs: rollingPairs,
+          signal: options.signal,
+        });
 
   for (let offset = 0; offset < options.texts.length; offset += BATCH_SIZE) {
     checkAborted(options.signal);
+
+    // If there is a long scene break (> 6.0s silence) entering this batch, clear stale dialogue turns
+    // while keeping resolvedStyleGuide for video-wide pronoun/name consistency.
+    if (
+      offset > 0 &&
+      options.timings &&
+      options.timings[offset] &&
+      options.timings[offset - 1] &&
+      options.timings[offset].start - options.timings[offset - 1].end > 6.0
+    ) {
+      rollingPairs = [];
+    }
+
     const batch = options.texts.slice(offset, offset + BATCH_SIZE);
     const validated: Array<string | null> = new Array(batch.length).fill(null);
     const activeIndices: number[] = [];
+
+    const continuationFlags: boolean[] = batch.map((line, i) => {
+      const globalIdx = offset + i;
+      const prevText =
+        globalIdx > 0
+          ? options.texts[globalIdx - 1]
+          : rollingPairs.length > 0
+            ? rollingPairs[rollingPairs.length - 1].en
+            : undefined;
+      return isMidSentenceContinuation(
+        prevText,
+        line,
+        globalIdx > 0 ? options.timings?.[globalIdx - 1] : undefined,
+        options.timings?.[globalIdx],
+      );
+    });
 
     for (let i = 0; i < batch.length; i++) {
       if (isTrivialPassthroughCue(batch[i])) {
@@ -415,51 +683,80 @@ export async function translateLinesWithOllama(options: {
       }
     }
 
+    // Collect up to 2 upcoming non-trivial lines right after this batch (if within the same scene <= 4.5s).
+    const upcomingLines: string[] = [];
+    const lastBatchGlobalIdx = offset + batch.length - 1;
+    for (
+      let nextIdx = offset + batch.length;
+      nextIdx < options.texts.length && upcomingLines.length < 2;
+      nextIdx++
+    ) {
+      if (
+        options.timings &&
+        options.timings[nextIdx] &&
+        options.timings[lastBatchGlobalIdx] &&
+        options.timings[nextIdx].start - options.timings[lastBatchGlobalIdx].end > 4.5
+      ) {
+        break;
+      }
+      const nextText = options.texts[nextIdx].trim();
+      if (nextText && !isTrivialPassthroughCue(nextText)) {
+        upcomingLines.push(nextText);
+      }
+    }
+
     const fallbackByBatchIdx: Array<string | null> = new Array(batch.length).fill(null);
     const retryIndices: number[] = [];
 
     if (activeIndices.length > 0) {
-      // Deduplicate identical lines within a batch so repeated exclamations aren't echoed into a loop.
-      const distinctLines: string[] = [];
-      const distinctGroups: number[][] = [];
-      const lineToGroup = new Map<string, number>();
+      // Collapse ONLY immediately adjacent identical lines (preserving chronological dialogue flow!).
+      const runLines: string[] = [];
+      const runGroups: number[][] = [];
+      let prevNormKey: string | null = null;
+      let prevBatchIdx = -2;
 
       for (const batchIdx of activeIndices) {
-        const key = batch[batchIdx].trim();
-        let groupIdx = lineToGroup.get(key);
-        if (groupIdx === undefined) {
-          groupIdx = distinctLines.length;
-          lineToGroup.set(key, groupIdx);
-          distinctLines.push(batch[batchIdx]);
-          distinctGroups.push([]);
+        const key = batch[batchIdx].trim().toLowerCase();
+        const prevGlobal = offset + prevBatchIdx;
+        const curGlobal = offset + batchIdx;
+        const withinSameMoment =
+          !options.timings ||
+          !options.timings[prevGlobal] ||
+          !options.timings[curGlobal] ||
+          options.timings[curGlobal].start - options.timings[prevGlobal].end <= 5.0;
+
+        if (batchIdx === prevBatchIdx + 1 && key === prevNormKey && withinSameMoment) {
+          runGroups[runGroups.length - 1].push(batchIdx);
+        } else {
+          runLines.push(batch[batchIdx]);
+          runGroups.push([batchIdx]);
+          prevNormKey = key;
         }
-        distinctGroups[groupIdx].push(batchIdx);
+        prevBatchIdx = batchIdx;
       }
 
-      const contextBlock =
-        rollingPairs.length > 0
-          ? `Context (do NOT output):\n${rollingPairs
-              .map((p) => (p.vi ? `- "${p.en}" => "${p.vi}"` : `- "${p.en}"`))
-              .join('\n')}\n\n`
-          : '';
-
-      const distinctParsed = await translateDistinctBatchWithRecovery({
+      const runParsed = await translateDistinctBatchWithRecovery({
         config: options.config,
         model: options.model,
-        lines: distinctLines,
-        contextBlock,
+        lines: runLines,
+        styleGuide: resolvedStyleGuide,
+        rollingPairs,
+        upcomingLines,
         signal: options.signal,
       });
 
-      for (let g = 0; g < distinctLines.length; g++) {
-        const candidate = distinctParsed[g];
-        const cleaned = candidate ? finalizeVietnameseCandidate(candidate) : null;
-        const isGood = Boolean(cleaned && !isLikelyUntranslatedEnglish(cleaned, distinctLines[g]));
-        for (const batchIdx of distinctGroups[g]) {
+      for (let g = 0; g < runLines.length; g++) {
+        const candidate = runParsed[g];
+        for (const batchIdx of runGroups[g]) {
+          const cleaned = candidate
+            ? finalizeVietnameseCandidate(candidate, {
+                isContinuation: continuationFlags[batchIdx],
+              })
+            : null;
           if (cleaned) {
             fallbackByBatchIdx[batchIdx] = cleaned;
           }
-          if (isGood && cleaned) {
+          if (cleaned && !isLikelyUntranslatedEnglish(cleaned, batch[batchIdx])) {
             validated[batchIdx] = cleaned;
           } else {
             retryIndices.push(batchIdx);
@@ -468,11 +765,16 @@ export async function translateLinesWithOllama(options: {
       }
     }
 
-    // If multiple distinct lines failed validation, retry them together in ONE compact call.
+    // Compact batch retry for multiple lines that left English words untranslated, including style/context!
     let remainingRetries = retryIndices;
     if (remainingRetries.length >= 2) {
       checkAborted(options.signal);
       try {
+        const retryContext = buildBatchContextHeader({
+          styleGuide: resolvedStyleGuide,
+          rollingPairs: rollingPairs.slice(-3),
+          upcomingLines: [],
+        });
         const retryInput = remainingRetries
           .map((bIdx, k) => `[${k + 1}] ${collapseInputRepetitions(batch[bIdx], 2) || batch[bIdx]}`)
           .join('\n');
@@ -480,7 +782,7 @@ export async function translateLinesWithOllama(options: {
           config: options.config,
           model: options.model,
           signal: options.signal,
-          maxTokens: Math.min(480, remainingRetries.length * 80 + 32),
+          maxTokens: Math.min(520, remainingRetries.length * 80 + 40),
           temperature: 0.25,
           repeatPenalty: 1.25,
           repeatLastN: 160,
@@ -488,7 +790,7 @@ export async function translateLinesWithOllama(options: {
             { role: 'system', content: SUBTITLE_TRANSLATOR_SYSTEM_PROMPT },
             {
               role: 'user',
-              content: `Translate ${remainingRetries.length} lines strictly to Vietnamese:\n${retryInput}`,
+              content: `${retryContext}Dịch đầy đủ ${remainingRetries.length} dòng sau sang tiếng Việt tự nhiên (KHÔNG để sót từ tiếng Anh):\n${retryInput}`,
             },
           ],
         });
@@ -496,7 +798,14 @@ export async function translateLinesWithOllama(options: {
         const stillFailed: number[] = [];
         for (let k = 0; k < remainingRetries.length; k++) {
           const bIdx = remainingRetries[k];
-          const cleaned = retryParsed[k] ? finalizeVietnameseCandidate(retryParsed[k]!) : null;
+          const cleaned = retryParsed[k]
+            ? finalizeVietnameseCandidate(retryParsed[k]!, {
+                isContinuation: continuationFlags[bIdx],
+              })
+            : null;
+          if (cleaned) {
+            fallbackByBatchIdx[bIdx] = cleaned;
+          }
           if (cleaned && !isLikelyUntranslatedEnglish(cleaned, batch[bIdx])) {
             validated[bIdx] = cleaned;
           } else {
@@ -510,10 +819,24 @@ export async function translateLinesWithOllama(options: {
     }
 
     for (const idx of remainingRetries) {
+      const localContext: TranslationContextPair[] = [...rollingPairs];
+      for (let prev = 0; prev < idx; prev++) {
+        const viSoFar = validated[prev] ?? fallbackByBatchIdx[prev];
+        if (viSoFar) {
+          localContext.push({ en: batch[prev], vi: viSoFar });
+        }
+      }
+      const nextInVideo =
+        idx + 1 < batch.length ? batch[idx + 1] : upcomingLines[0];
+
       validated[idx] = await translateSingleLineSafe({
         config: options.config,
         model: options.model,
         text: batch[idx],
+        styleGuide: resolvedStyleGuide,
+        recentPairs: localContext.slice(-4),
+        nextLine: nextInVideo,
+        isContinuation: continuationFlags[idx],
         signal: options.signal,
       });
     }
@@ -526,7 +849,7 @@ export async function translateLinesWithOllama(options: {
       batchResolved.push(resolvedVi);
       batchPairs.push({ en: batch[i], vi: resolvedVi });
     }
-    rollingPairs = [...rollingPairs, ...batchPairs].slice(-2);
+    rollingPairs = [...rollingPairs, ...batchPairs].slice(-5);
     if (options.onBatchComplete) {
       checkAborted(options.signal);
       await options.onBatchComplete(offset, offset + batch.length, batchResolved, rollingPairs);
