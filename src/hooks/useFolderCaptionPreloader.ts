@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   VideoAudioExtractor,
+  trimChunkAtNaturalPause,
+  type AudioExtractOptions,
   type ExtractedAudioChunk,
 } from '../services/audioExtractor';
 import { captionWorkerClient } from '../services/captionWorkerClient';
@@ -608,7 +610,20 @@ export function useFolderCaptionPreloader({
               end: number;
               promise: Promise<ExtractedAudioChunk>;
             } | null = null;
-            const rawAudioOpts = { rawUncompressed: itemPreset === 'mlx-large-v3' };
+            const isMlxPreset = itemPreset === 'mlx-large-v3';
+            const rawAudioOpts: AudioExtractOptions = {
+              rawUncompressed: isMlxPreset,
+              fullBandStereo: isMlxPreset && captionWorkerClient.isVocalSeparationEnabled(),
+            };
+            let nextBoundaryLookbackSec = 0;
+            let prevChunkPrompt =
+              cues.length > 0
+                ? cues
+                    .slice(-2)
+                    .map((c) => c.en)
+                    .join(' ')
+                    .slice(-160)
+                : '';
 
             while (cursor < totalDuration - 0.05) {
               if (itemController.signal.aborted || !isQueueRunningRef.current) {
@@ -625,39 +640,58 @@ export function useFolderCaptionPreloader({
 
               const segStart = nextRange.start;
               const chunkEnd = nextRange.end;
+              const extractStart =
+                nextBoundaryLookbackSec > 0 ? Math.max(0, segStart - nextBoundaryLookbackSec) : segStart;
+              const appliedLookback = segStart - extractStart;
 
-              const extracted =
+              const rawExtracted =
                 prefetchedChunk &&
-                Math.abs(prefetchedChunk.start - segStart) < 0.01 &&
+                Math.abs(prefetchedChunk.start - extractStart) < 0.01 &&
                 Math.abs(prefetchedChunk.end - chunkEnd) < 0.01
                   ? await prefetchedChunk.promise
-                  : await extractor!.extractChunk(segStart, chunkEnd, rawAudioOpts);
+                  : await extractor!.extractChunk(extractStart, chunkEnd, rawAudioOpts);
               prefetchedChunk = null;
 
               if (itemController.signal.aborted || !isQueueRunningRef.current) {
                 throw new DOMException('Aborted', 'AbortError');
               }
 
-              if (extracted.hasSpeechEnergy && extracted.audio.length > 0) {
+              if (rawExtracted.hasSpeechEnergy && rawExtracted.audio.length > 0) {
+                const splitRes = nextRange.canSplit
+                  ? trimChunkAtNaturalPause(rawExtracted)
+                  : { chunk: rawExtracted, foundCleanPause: true };
+                const readyChunk = splitRes.chunk;
+                const plannedEnd = Math.min(
+                  chunkEnd,
+                  Math.max(segStart + 1, readyChunk.actualEnd),
+                );
+                // Only overlap the next chunk by 0.85s if no clean pause existed near the boundary.
+                nextBoundaryLookbackSec =
+                  nextRange.canSplit && !splitRes.foundCleanPause ? 0.85 : 0;
+
                 const projectedWindows = mergeWindows([
                   ...windows,
-                  { start: segStart, end: chunkEnd },
+                  { start: segStart, end: plannedEnd },
                 ]);
                 const upcomingRange = findNextUncoveredRange(
                   projectedWindows,
-                  chunkEnd,
+                  plannedEnd,
                   totalDuration,
                   PRELOAD_MAX_CHUNK_SEC,
                 );
                 if (upcomingRange && extractor) {
+                  const upcomingExtractStart =
+                    nextBoundaryLookbackSec > 0
+                      ? Math.max(0, upcomingRange.start - nextBoundaryLookbackSec)
+                      : upcomingRange.start;
                   const p = extractor.extractChunk(
-                    upcomingRange.start,
+                    upcomingExtractStart,
                     upcomingRange.end,
                     rawAudioOpts,
                   );
                   p.catch(() => {});
                   prefetchedChunk = {
-                    start: upcomingRange.start,
+                    start: upcomingExtractStart,
                     end: upcomingRange.end,
                     promise: p,
                   };
@@ -667,25 +701,36 @@ export function useFolderCaptionPreloader({
                   priority: 'low',
                   modelPreset: itemPreset,
                   numBeams: itemBeams,
-                  chunkStartSec: segStart,
-                  chunkEndSec: chunkEnd,
-                  allowSmartSplit: itemPreset === 'mlx-large-v3' ? false : nextRange.canSplit,
+                  chunkStartSec: readyChunk.actualStart,
+                  chunkEndSec: plannedEnd,
+                  allowSmartSplit: false,
                   videoId: liveVideo.id,
-                  audio: extracted.audio,
+                  audio: readyChunk.audio,
+                  sampleRate: readyChunk.sampleRate,
+                  channels: readyChunk.channels,
+                  initialPrompt: prevChunkPrompt || undefined,
                   signal: itemController.signal,
                 });
 
                 const segEnd = Math.min(
-                  chunkEnd,
+                  plannedEnd,
                   Math.max(segStart + 1, asrResult.effectiveEndSec),
                 );
                 cursor = segEnd;
                 const originalCues = captionWorkerClient.buildOriginalCues(
-                  segStart,
+                  readyChunk.actualStart,
                   asrResult.segments,
                 );
-                cues = mergeCues(cues, originalCues, segStart, segEnd);
+                const acceptStart = appliedLookback > 0 ? Math.max(0, segStart - 0.35) : segStart;
+                cues = mergeCues(cues, originalCues, acceptStart, segEnd);
                 windows = mergeWindows([...windows, { start: segStart, end: segEnd }]);
+
+                const recentTailCues = cues.filter((c) => c.end >= segEnd - 18).slice(-2);
+                prevChunkPrompt = recentTailCues
+                  .map((c) => c.en)
+                  .join(' ')
+                  .slice(-160);
+
                 const coveredSec = computeTotalCoveredSeconds(windows);
                 updateEtaFromCovered(coveredSec);
                 const asrDone = isRangeCovered(windows, 0, Math.max(0, totalDuration - 0.5));
@@ -698,6 +743,8 @@ export function useFolderCaptionPreloader({
                   phase: 'asr',
                 });
               } else {
+                nextBoundaryLookbackSec = 0;
+                prevChunkPrompt = '';
                 const segEnd = chunkEnd;
                 cursor = segEnd;
                 windows = mergeWindows([...windows, { start: segStart, end: segEnd }]);

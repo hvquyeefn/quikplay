@@ -235,9 +235,12 @@ export async function ensureMlxAsrModelsReady(
 export async function transcribeWithMlxAsr(options: {
   config: MlxAsrConfig;
   audio: Float32Array;
+  sampleRate?: number;
+  channels?: 1 | 2;
   chunkStartSec: number;
   chunkEndSec: number;
   videoId?: string;
+  initialPrompt?: string;
   signal?: AbortSignal;
 }): Promise<{
   segments: Array<{ start: number; end: number; en: string }>;
@@ -252,7 +255,8 @@ export async function transcribeWithMlxAsr(options: {
   const headers: Record<string, string> = {
     'Content-Type': 'application/octet-stream',
     'X-Mlx-Url': normalizedUrl,
-    'X-Sample-Rate': '16000',
+    'X-Sample-Rate': String(options.sampleRate ?? 16000),
+    'X-Channels': String(options.channels ?? 1),
     'X-Chunk-Start': String(options.chunkStartSec),
     'X-Chunk-End': String(options.chunkEndSec),
     'X-Vocal-Separate': options.config.vocalSeparation ? '1' : '0',
@@ -260,6 +264,10 @@ export async function transcribeWithMlxAsr(options: {
   };
   if (options.videoId) {
     headers['X-Video-Id'] = options.videoId;
+  }
+  const cleanPrompt = options.initialPrompt?.trim().slice(-180);
+  if (cleanPrompt) {
+    headers['X-Initial-Prompt'] = encodeURIComponent(cleanPrompt);
   }
   const res = await fetch('/__quikplay_mlx/transcribe', {
     method: 'POST',

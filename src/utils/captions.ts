@@ -81,6 +81,14 @@ export function isRecordComplete(record: CaptionRecord | undefined, knownDuratio
   return isRangeCovered(record.processedWindows, 0, Math.max(0, targetDuration - 0.5));
 }
 
+function normalizeCueDedupText(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export function mergeCues(
   existing: CaptionCue[],
   incoming: CaptionCue[],
@@ -94,10 +102,25 @@ export function mergeCues(
 
   const result = [...existing];
   for (const nextCue of filteredIncoming) {
+    const nextNorm = normalizeCueDedupText(nextCue.en);
     const overlapsExisting = result.some((cur) => {
       const overlap = Math.min(cur.end, nextCue.end) - Math.max(cur.start, nextCue.start);
       const minDur = Math.max(0.2, Math.min(cur.end - cur.start, nextCue.end - nextCue.start));
-      return overlap / minDur > 0.6;
+      if (overlap / minDur > 0.6) {
+        return true;
+      }
+      // Deduplicate boundary-lookback cues that slightly shift timestamps while repeating the same words.
+      if (overlap > -0.35 && nextNorm.length >= 3) {
+        const curNorm = normalizeCueDedupText(cur.en);
+        if (
+          curNorm === nextNorm ||
+          (curNorm.length >= 10 && nextNorm.length >= 6 && curNorm.endsWith(nextNorm)) ||
+          (nextNorm.length >= 10 && curNorm.length >= 6 && nextNorm.startsWith(curNorm) && overlap > 0.15)
+        ) {
+          return true;
+        }
+      }
+      return false;
     });
     if (!overlapsExisting) {
       result.push(nextCue);

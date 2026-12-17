@@ -265,6 +265,10 @@ class CaptionWorkerClient {
     return this.translatorBackend;
   }
 
+  isVocalSeparationEnabled(): boolean {
+    return this.mlxConfig.vocalSeparation;
+  }
+
   async transcribeChunk(options: {
     priority?: WorkerPriority;
     modelPreset?: WhisperModelPreset;
@@ -274,6 +278,9 @@ class CaptionWorkerClient {
     allowSmartSplit?: boolean;
     videoId?: string;
     audio: Float32Array;
+    sampleRate?: number;
+    channels?: 1 | 2;
+    initialPrompt?: string;
     signal?: AbortSignal;
   }): Promise<{
     segments: AsrSegment[];
@@ -287,9 +294,12 @@ class CaptionWorkerClient {
     const res = await transcribeWithMlxAsr({
       config: this.mlxConfig,
       audio: options.audio,
+      sampleRate: options.sampleRate,
+      channels: options.channels,
       chunkStartSec: options.chunkStartSec,
       chunkEndSec: options.chunkEndSec,
       videoId: options.videoId,
+      initialPrompt: options.initialPrompt,
       signal: options.signal,
     });
 
