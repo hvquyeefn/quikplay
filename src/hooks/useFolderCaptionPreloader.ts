@@ -31,6 +31,8 @@ import {
 } from '../utils/captions';
 import {
   getCaptionTrackId,
+  hasPendingTranslations,
+  isTrackAsrComplete,
   isTrackComplete,
   normalizeCaptionRecordTracks,
   removeTrackFromRecord,
@@ -442,7 +444,6 @@ export function useFolderCaptionPreloader({
         );
 
         let extractor: VideoAudioExtractor | null = null;
-        let pendingTranslatePromise: Promise<void> = Promise.resolve();
         let flushPendingSilentOnAbort: (() => Promise<void>) | null = null;
 
         try {
@@ -453,293 +454,414 @@ export function useFolderCaptionPreloader({
             updateQueue((prev) =>
               prev.map((item) =>
                 item.videoId === nextItem.videoId
-                  ? { ...item, status: 'done', progressPct: 100 }
+                  ? { ...item, status: 'done', progressPct: 100, phase: undefined }
                   : item,
               ),
             );
             continue;
           }
 
-          await captionWorkerClient.initModels(
-            itemPreset,
-            'low',
-            itemTranslator,
-            itemController.signal,
-          );
-          if (itemController.signal.aborted || !isQueueRunningRef.current) {
-            throw new DOMException('Aborted', 'AbortError');
-          }
-
-          const file = await liveVideo.handle.getFile();
-          if (itemController.signal.aborted || !isQueueRunningRef.current) {
-            throw new DOMException('Aborted', 'AbortError');
-          }
-
-          extractor = new VideoAudioExtractor(file);
           let totalDuration = liveVideo.duration ?? matchingTrack?.duration ?? existing?.duration ?? 0;
-          if (!totalDuration || totalDuration <= 0) {
-            totalDuration = await extractor.getDuration();
-            if (totalDuration > 0) {
-              onDurationKnownRef.current?.(liveVideo.id, totalDuration);
+          const asrAlreadyDone = matchingTrack
+            ? isTrackAsrComplete(matchingTrack, totalDuration || null)
+            : false;
+
+          if (!totalDuration || totalDuration <= 0 || !asrAlreadyDone) {
+            const file = await liveVideo.handle.getFile();
+            if (itemController.signal.aborted || !isQueueRunningRef.current) {
+              throw new DOMException('Aborted', 'AbortError');
             }
-          }
-
-          if (itemController.signal.aborted || !isQueueRunningRef.current) {
-            throw new DOMException('Aborted', 'AbortError');
-          }
-
-          if (!totalDuration || totalDuration <= 0) {
-            updateQueue((prev) =>
-              prev.map((item) =>
-                item.videoId === nextItem.videoId
-                  ? { ...item, status: 'done', progressPct: 100 }
-                  : item,
-              ),
-            );
-            continue;
+            extractor = new VideoAudioExtractor(file);
+            if (!totalDuration || totalDuration <= 0) {
+              totalDuration = await extractor.getDuration();
+              if (totalDuration > 0) {
+                onDurationKnownRef.current?.(liveVideo.id, totalDuration);
+              }
+            }
+            if (itemController.signal.aborted || !isQueueRunningRef.current) {
+              throw new DOMException('Aborted', 'AbortError');
+            }
+            if (!totalDuration || totalDuration <= 0) {
+              updateQueue((prev) =>
+                prev.map((item) =>
+                  item.videoId === nextItem.videoId
+                    ? { ...item, status: 'done', progressPct: 100, phase: undefined }
+                    : item,
+                ),
+              );
+              continue;
+            }
           }
 
           let cues: CaptionCue[] = matchingTrack ? [...matchingTrack.cues] : [];
           let windows: CaptionWindow[] = matchingTrack
             ? [...matchingTrack.processedWindows]
             : [];
-          let plannedWindows: CaptionWindow[] = [...windows];
-          let cursor = 0;
           let silentChunksPendingFlush = 0;
-          const itemLoopStartAt = Date.now();
-          const initialCoveredSec = computeTotalCoveredSeconds(windows);
-          const initialRemainingMediaSec = Math.max(0, totalDuration - initialCoveredSec);
 
-          if (throughputRateRef.current !== null && initialRemainingMediaSec > 0) {
-            setActiveEtaSeconds(
-              Math.max(1, Math.round(initialRemainingMediaSec * throughputRateRef.current)),
-            );
-          } else {
-            setActiveEtaSeconds(null);
-          }
-
-          const updateEtaFromCovered = (coveredNow: number) => {
-            const deltaMedia = Math.max(0, coveredNow - initialCoveredSec);
-            if (deltaMedia < 5) return;
-            const elapsedSec = Math.max(0.5, (Date.now() - itemLoopStartAt) / 1000);
-            const sessionRate = elapsedSec / deltaMedia;
-            const prevRate = throughputRateRef.current;
-            const blended =
-              prevRate !== null && deltaMedia < 90
-                ? prevRate * 0.35 + sessionRate * 0.65
-                : sessionRate;
-            const clampedRate = Math.max(0.02, Math.min(8, blended));
-            throughputRateRef.current = clampedRate;
-            setThroughputRate(clampedRate);
-            if (deltaMedia >= 15) {
-              saveThroughputRate(clampedRate);
-            }
-            const remainingMedia = Math.max(0, totalDuration - coveredNow);
-            setActiveEtaSeconds(
-              remainingMedia > 0.5 ? Math.max(1, Math.round(remainingMedia * clampedRate)) : 0,
-            );
-          };
-
-          const persistTrackProgress = async (
-            nextCues: CaptionCue[],
-            nextWindows: CaptionWindow[],
-            segPct: number,
-          ) => {
+          const persistTrackProgress = async (opts: {
+            nextCues: CaptionCue[];
+            nextWindows: CaptionWindow[];
+            asrDone: boolean;
+            pct: number;
+            phase: 'asr' | 'translating';
+          }) => {
             silentChunksPendingFlush = 0;
             flushPendingSilentOnAbort = null;
-            updateEtaFromCovered(computeTotalCoveredSeconds(nextWindows));
-            const isNowDone = isRangeCovered(nextWindows, 0, Math.max(0, totalDuration - 0.5));
+            const isNowComplete = opts.asrDone && !hasPendingTranslations(opts.nextCues);
             const latestRecord = await captionStore.get(liveVideo.id).catch(() => undefined);
             const track: CaptionTrack = {
               trackId: itemTrackId,
               modelPreset: itemPreset,
               numBeams: itemBeams,
               translatorEngine: itemTranslator,
-              cues: nextCues,
-              processedWindows: nextWindows,
+              cues: opts.nextCues,
+              processedWindows: opts.nextWindows,
               duration: totalDuration,
-              completed: isNowDone,
+              asrCompleted: opts.asrDone,
+              completed: isNowComplete,
               updatedAt: Date.now(),
             };
             const mergedRecord = upsertTrackIntoRecord(latestRecord, liveVideo.id, track, {
               setActive:
                 !latestRecord?.activeTrackId ||
                 latestRecord.activeTrackId === itemTrackId ||
-                isNowDone,
+                isNowComplete,
             });
             await captionStore.put(mergedRecord).catch(() => {});
             captionWorkerClient.emitCacheUpdated(liveVideo.id);
             updateQueue((prev) =>
               prev.map((item) =>
-                item.videoId === nextItem.videoId ? { ...item, progressPct: segPct } : item,
+                item.videoId === nextItem.videoId
+                  ? { ...item, progressPct: opts.pct, phase: opts.phase }
+                  : item,
               ),
             );
           };
 
-          let prefetchedChunk: {
-            start: number;
-            end: number;
-            promise: Promise<ExtractedAudioChunk>;
-          } | null = null;
-          const rawAudioOpts = { rawUncompressed: itemPreset === 'mlx-large-v3' };
+          // Phase 1 (MLX ASR): transcribe entire video into original cues first, then stop MLX.
+          const needAsrPhase = !isTrackAsrComplete(
+            {
+              trackId: itemTrackId,
+              modelPreset: itemPreset,
+              numBeams: itemBeams,
+              translatorEngine: itemTranslator,
+              cues,
+              processedWindows: windows,
+              duration: totalDuration,
+              asrCompleted: matchingTrack?.asrCompleted,
+              completed: matchingTrack?.completed,
+              updatedAt: matchingTrack?.updatedAt ?? Date.now(),
+            },
+            totalDuration,
+          );
 
-          while (cursor < totalDuration - 0.05) {
-            if (itemController.signal.aborted || !isQueueRunningRef.current) {
-              throw new DOMException('Aborted', 'AbortError');
-            }
-
-            const nextRange = findNextUncoveredRange(
-              plannedWindows,
-              cursor,
-              totalDuration,
-              PRELOAD_MAX_CHUNK_SEC,
+          if (needAsrPhase) {
+            updateQueue((prev) =>
+              prev.map((item) =>
+                item.videoId === nextItem.videoId ? { ...item, phase: 'asr' } : item,
+              ),
             );
-            if (!nextRange) break;
 
-            const segStart = nextRange.start;
-            const chunkEnd = nextRange.end;
-
-            const extracted =
-              prefetchedChunk &&
-              Math.abs(prefetchedChunk.start - segStart) < 0.01 &&
-              Math.abs(prefetchedChunk.end - chunkEnd) < 0.01
-                ? await prefetchedChunk.promise
-                : await extractor.extractChunk(segStart, chunkEnd, rawAudioOpts);
-            prefetchedChunk = null;
-
+            await captionWorkerClient.startAsrPhase(itemController.signal);
             if (itemController.signal.aborted || !isQueueRunningRef.current) {
               throw new DOMException('Aborted', 'AbortError');
             }
 
-            if (extracted.hasSpeechEnergy && extracted.audio.length > 0) {
-              // Prefetch next chunk's decoded PCM on browser thread while Python MLX GPU runs ASR!
-              const projectedWindows = mergeWindows([
-                ...plannedWindows,
-                { start: segStart, end: chunkEnd },
-              ]);
-              const upcomingRange = findNextUncoveredRange(
-                projectedWindows,
-                chunkEnd,
+            let cursor = 0;
+            const itemLoopStartAt = Date.now();
+            const initialCoveredSec = computeTotalCoveredSeconds(windows);
+            const initialRemainingMediaSec = Math.max(0, totalDuration - initialCoveredSec);
+
+            if (throughputRateRef.current !== null && initialRemainingMediaSec > 0) {
+              setActiveEtaSeconds(
+                Math.max(1, Math.round(initialRemainingMediaSec * throughputRateRef.current)),
+              );
+            } else {
+              setActiveEtaSeconds(null);
+            }
+
+            const updateEtaFromCovered = (coveredNow: number) => {
+              const deltaMedia = Math.max(0, coveredNow - initialCoveredSec);
+              if (deltaMedia < 5) return;
+              const elapsedSec = Math.max(0.5, (Date.now() - itemLoopStartAt) / 1000);
+              const sessionRate = elapsedSec / deltaMedia;
+              const prevRate = throughputRateRef.current;
+              const blended =
+                prevRate !== null && deltaMedia < 90
+                  ? prevRate * 0.35 + sessionRate * 0.65
+                  : sessionRate;
+              const clampedRate = Math.max(0.02, Math.min(8, blended));
+              throughputRateRef.current = clampedRate;
+              setThroughputRate(clampedRate);
+              if (deltaMedia >= 15) {
+                saveThroughputRate(clampedRate);
+              }
+              const remainingMedia = Math.max(0, totalDuration - coveredNow);
+              setActiveEtaSeconds(
+                remainingMedia > 0.5 ? Math.max(1, Math.round(remainingMedia * clampedRate)) : 0,
+              );
+            };
+
+            let prefetchedChunk: {
+              start: number;
+              end: number;
+              promise: Promise<ExtractedAudioChunk>;
+            } | null = null;
+            const rawAudioOpts = { rawUncompressed: itemPreset === 'mlx-large-v3' };
+
+            while (cursor < totalDuration - 0.05) {
+              if (itemController.signal.aborted || !isQueueRunningRef.current) {
+                throw new DOMException('Aborted', 'AbortError');
+              }
+
+              const nextRange = findNextUncoveredRange(
+                windows,
+                cursor,
                 totalDuration,
                 PRELOAD_MAX_CHUNK_SEC,
               );
-              if (upcomingRange && extractor) {
-                const p = extractor.extractChunk(
-                  upcomingRange.start,
-                  upcomingRange.end,
-                  rawAudioOpts,
-                );
-                p.catch(() => {});
-                prefetchedChunk = {
-                  start: upcomingRange.start,
-                  end: upcomingRange.end,
-                  promise: p,
-                };
-              }
+              if (!nextRange) break;
 
-              // Ensure previous chunk's Ollama Metal translation finished BEFORE firing MLX Demucs/Whisper
-              // on the same Apple Silicon GPU (prevents kIOGPUCommandBufferCallbackErrorTimeout contention),
-              // while CPU audio prefetch above stays overlapped!
-              await pendingTranslatePromise;
+              const segStart = nextRange.start;
+              const chunkEnd = nextRange.end;
+
+              const extracted =
+                prefetchedChunk &&
+                Math.abs(prefetchedChunk.start - segStart) < 0.01 &&
+                Math.abs(prefetchedChunk.end - chunkEnd) < 0.01
+                  ? await prefetchedChunk.promise
+                  : await extractor!.extractChunk(segStart, chunkEnd, rawAudioOpts);
+              prefetchedChunk = null;
+
               if (itemController.signal.aborted || !isQueueRunningRef.current) {
                 throw new DOMException('Aborted', 'AbortError');
               }
 
-              // Step A: Run MLX Large-v3 + Demucs local server.
-              const asrResult = await captionWorkerClient.transcribeChunk({
-                priority: 'low',
-                modelPreset: itemPreset,
-                numBeams: itemBeams,
-                chunkStartSec: segStart,
-                chunkEndSec: chunkEnd,
-                allowSmartSplit: itemPreset === 'mlx-large-v3' ? false : nextRange.canSplit,
-                videoId: liveVideo.id,
-                audio: extracted.audio,
-                signal: itemController.signal,
-              });
+              if (extracted.hasSpeechEnergy && extracted.audio.length > 0) {
+                const projectedWindows = mergeWindows([
+                  ...windows,
+                  { start: segStart, end: chunkEnd },
+                ]);
+                const upcomingRange = findNextUncoveredRange(
+                  projectedWindows,
+                  chunkEnd,
+                  totalDuration,
+                  PRELOAD_MAX_CHUNK_SEC,
+                );
+                if (upcomingRange && extractor) {
+                  const p = extractor.extractChunk(
+                    upcomingRange.start,
+                    upcomingRange.end,
+                    rawAudioOpts,
+                  );
+                  p.catch(() => {});
+                  prefetchedChunk = {
+                    start: upcomingRange.start,
+                    end: upcomingRange.end,
+                    promise: p,
+                  };
+                }
 
-              const segEnd = Math.min(
-                chunkEnd,
-                Math.max(segStart + 1, asrResult.effectiveEndSec),
-              );
-              cursor = segEnd;
-              plannedWindows = mergeWindows([...plannedWindows, { start: segStart, end: segEnd }]);
-              const segPct = Math.min(100, Math.round((segEnd / totalDuration) * 100));
+                const asrResult = await captionWorkerClient.transcribeChunk({
+                  priority: 'low',
+                  modelPreset: itemPreset,
+                  numBeams: itemBeams,
+                  chunkStartSec: segStart,
+                  chunkEndSec: chunkEnd,
+                  allowSmartSplit: itemPreset === 'mlx-large-v3' ? false : nextRange.canSplit,
+                  videoId: liveVideo.id,
+                  audio: extracted.audio,
+                  signal: itemController.signal,
+                });
 
-              // Step B: Dispatch Ollama translation cleanly (awaited before next GPU ASR chunk).
-              pendingTranslatePromise = (async () => {
-                const recentCues = cues.filter((c) => c.end <= segStart + 0.2).slice(-3);
-                const contextBefore = recentCues.map((c) => c.en);
-                const contextPairs = recentCues.map((c) => ({ en: c.en, vi: c.vi }));
-                const incomingCues =
-                  asrResult.segments.length > 0
-                    ? await captionWorkerClient.translateSegments({
-                        priority: 'low',
-                        translatorEngine: itemTranslator,
-                        chunkStartSec: segStart,
-                        segments: asrResult.segments,
-                        contextBefore,
-                        contextPairs,
-                        signal: itemController.signal,
-                      })
-                    : [];
-
-                if (itemController.signal.aborted) return;
-
-                cues = mergeCues(cues, incomingCues, segStart, segEnd);
+                const segEnd = Math.min(
+                  chunkEnd,
+                  Math.max(segStart + 1, asrResult.effectiveEndSec),
+                );
+                cursor = segEnd;
+                const originalCues = captionWorkerClient.buildOriginalCues(
+                  segStart,
+                  asrResult.segments,
+                );
+                cues = mergeCues(cues, originalCues, segStart, segEnd);
                 windows = mergeWindows([...windows, { start: segStart, end: segEnd }]);
-                await persistTrackProgress(cues, windows, segPct);
-              })();
-              // Prevent unhandledrejection warnings while outer loop awaits next ASR chunk.
-              pendingTranslatePromise.catch(() => {});
-            } else {
-              const segEnd = chunkEnd;
-              cursor = segEnd;
-              plannedWindows = mergeWindows([...plannedWindows, { start: segStart, end: segEnd }]);
-              const segPct = Math.min(100, Math.round((segEnd / totalDuration) * 100));
-
-              await pendingTranslatePromise;
-              if (itemController.signal.aborted || !isQueueRunningRef.current) {
-                throw new DOMException('Aborted', 'AbortError');
-              }
-
-              windows = mergeWindows([...windows, { start: segStart, end: segEnd }]);
-              silentChunksPendingFlush += 1;
-              flushPendingSilentOnAbort = async () => {
-                const partialPct = Math.min(99, Math.round((cursor / totalDuration) * 100));
-                await persistTrackProgress(cues, windows, partialPct).catch(() => {});
-              };
-              const isTailDone = isRangeCovered(windows, 0, Math.max(0, totalDuration - 0.5));
-              if (isTailDone || silentChunksPendingFlush >= 4) {
-                await persistTrackProgress(cues, windows, segPct);
+                const coveredSec = computeTotalCoveredSeconds(windows);
+                updateEtaFromCovered(coveredSec);
+                const asrDone = isRangeCovered(windows, 0, Math.max(0, totalDuration - 0.5));
+                const phase1Pct = Math.min(80, Math.round((coveredSec / totalDuration) * 80));
+                await persistTrackProgress({
+                  nextCues: cues,
+                  nextWindows: windows,
+                  asrDone,
+                  pct: phase1Pct,
+                  phase: 'asr',
+                });
               } else {
-                updateEtaFromCovered(computeTotalCoveredSeconds(windows));
-                updateQueue((prev) =>
-                  prev.map((item) =>
-                    item.videoId === nextItem.videoId ? { ...item, progressPct: segPct } : item,
-                  ),
-                );
+                const segEnd = chunkEnd;
+                cursor = segEnd;
+                windows = mergeWindows([...windows, { start: segStart, end: segEnd }]);
+                silentChunksPendingFlush += 1;
+                const coveredSec = computeTotalCoveredSeconds(windows);
+                const phase1Pct = Math.min(80, Math.round((coveredSec / totalDuration) * 80));
+                flushPendingSilentOnAbort = async () => {
+                  const partialPct = Math.min(79, Math.round((coveredSec / totalDuration) * 80));
+                  await persistTrackProgress({
+                    nextCues: cues,
+                    nextWindows: windows,
+                    asrDone: false,
+                    pct: partialPct,
+                    phase: 'asr',
+                  }).catch(() => {});
+                };
+                const isTailDone = isRangeCovered(windows, 0, Math.max(0, totalDuration - 0.5));
+                if (isTailDone || silentChunksPendingFlush >= 4) {
+                  updateEtaFromCovered(coveredSec);
+                  await persistTrackProgress({
+                    nextCues: cues,
+                    nextWindows: windows,
+                    asrDone: isTailDone,
+                    pct: isTailDone ? 80 : phase1Pct,
+                    phase: 'asr',
+                  });
+                } else {
+                  updateEtaFromCovered(coveredSec);
+                  updateQueue((prev) =>
+                    prev.map((item) =>
+                      item.videoId === nextItem.videoId
+                        ? { ...item, progressPct: phase1Pct, phase: 'asr' }
+                        : item,
+                    ),
+                  );
+                }
               }
+            }
+
+            if (silentChunksPendingFlush > 0 && !itemController.signal.aborted) {
+              await persistTrackProgress({
+                nextCues: cues,
+                nextWindows: windows,
+                asrDone: true,
+                pct: hasPendingTranslations(cues) ? 80 : 100,
+                phase: 'asr',
+              });
+            }
+
+            // Free audio extractor & shut down MLX ASR cleanly before starting Ollama Phase 2.
+            extractor?.dispose();
+            extractor = null;
+            await captionWorkerClient.stopAsrServer();
+          }
+
+          if (itemController.signal.aborted || !isQueueRunningRef.current) {
+            throw new DOMException('Aborted', 'AbortError');
+          }
+
+          // Phase 2 (Ollama Local): translate all original cues of this video into Vietnamese.
+          const pendingIndices: number[] = [];
+          for (let i = 0; i < cues.length; i++) {
+            if (cues[i].translated === false) {
+              pendingIndices.push(i);
             }
           }
 
-          await pendingTranslatePromise;
+          if (pendingIndices.length > 0) {
+            const initialDoneCount = cues.length - pendingIndices.length;
+            const initialPhase2Pct = Math.min(
+              99,
+              80 + Math.round((initialDoneCount / Math.max(1, cues.length)) * 20),
+            );
+            setActiveEtaSeconds(null);
+            updateQueue((prev) =>
+              prev.map((item) =>
+                item.videoId === nextItem.videoId
+                  ? { ...item, phase: 'translating', progressPct: initialPhase2Pct }
+                  : item,
+              ),
+            );
 
-          if (silentChunksPendingFlush > 0 && !itemController.signal.aborted) {
-            await persistTrackProgress(cues, windows, 100);
+            await captionWorkerClient.startTranslatorPhase(itemController.signal);
+            if (itemController.signal.aborted || !isQueueRunningRef.current) {
+              throw new DOMException('Aborted', 'AbortError');
+            }
+
+            // Preserve dialogue continuity from up to 2 already-translated cues prior to resume point.
+            const initialContextPairs: Array<{ en: string; vi: string }> = [];
+            for (
+              let i = Math.max(0, pendingIndices[0] - 2);
+              i < pendingIndices[0];
+              i++
+            ) {
+              const prevCue = cues[i];
+              if (prevCue && prevCue.translated !== false) {
+                initialContextPairs.push({ en: prevCue.en, vi: prevCue.vi || prevCue.en });
+              }
+            }
+
+            const phase2StartAt = Date.now();
+            await captionWorkerClient.translateLines({
+              texts: pendingIndices.map((idx) => cues[idx].en),
+              contextPairs: initialContextPairs,
+              signal: itemController.signal,
+              onBatchComplete: async (batchStart, batchEnd, cleanBatchVi) => {
+                const updatedCues = [...cues];
+                for (let k = batchStart; k < batchEnd; k++) {
+                  const cueIdx = pendingIndices[k];
+                  updatedCues[cueIdx] = {
+                    ...updatedCues[cueIdx],
+                    vi: cleanBatchVi[k - batchStart] ?? updatedCues[cueIdx].en,
+                    translated: true,
+                  };
+                }
+                cues = updatedCues;
+
+                const translatedTotal = cues.reduce(
+                  (cnt, c) => (c.translated === false ? cnt : cnt + 1),
+                  0,
+                );
+                const remainingCues = Math.max(0, pendingIndices.length - batchEnd);
+                const elapsedSec = Math.max(0.2, (Date.now() - phase2StartAt) / 1000);
+                if (batchEnd > 0) {
+                  setActiveEtaSeconds(
+                    remainingCues > 0
+                      ? Math.max(1, Math.round((elapsedSec / batchEnd) * remainingCues))
+                      : 0,
+                  );
+                }
+
+                const phase2Pct =
+                  translatedTotal >= cues.length
+                    ? 100
+                    : Math.min(99, 80 + Math.round((translatedTotal / cues.length) * 20));
+                await persistTrackProgress({
+                  nextCues: cues,
+                  nextWindows: windows,
+                  asrDone: true,
+                  pct: phase2Pct,
+                  phase: 'translating',
+                });
+              },
+            });
+          } else {
+            await persistTrackProgress({
+              nextCues: cues,
+              nextWindows: windows,
+              asrDone: true,
+              pct: 100,
+              phase: 'translating',
+            });
           }
 
           if (!itemController.signal.aborted) {
             updateQueue((prev) =>
               prev.map((item) =>
                 item.videoId === nextItem.videoId
-                  ? { ...item, status: 'done', progressPct: 100 }
+                  ? { ...item, status: 'done', progressPct: 100, phase: undefined }
                   : item,
               ),
             );
           }
         } catch (err) {
-          await pendingTranslatePromise.catch(() => {});
           if (err instanceof DOMException && err.name === 'AbortError') {
             if (!removedWhileProcessingRef.current.has(nextItem.videoId)) {
               await flushPendingSilentOnAbort?.();
@@ -859,9 +981,10 @@ export function useFolderCaptionPreloader({
           const matchingTrack = summary?.tracks.find((t) => t.trackId === targetTrackId);
           const summaryDuration = summary?.duration ?? video.duration ?? 0;
           const initialPct =
-            matchingTrack && summaryDuration > 0
-              ? Math.min(99, Math.round((matchingTrack.processedSeconds / summaryDuration) * 100))
-              : 0;
+            matchingTrack?.progressPct ??
+            (matchingTrack && summaryDuration > 0
+              ? Math.min(79, Math.round((matchingTrack.processedSeconds / summaryDuration) * 80))
+              : 0);
 
           if (existingIdx >= 0) {
             const existing = next[existingIdx];
@@ -894,12 +1017,13 @@ export function useFolderCaptionPreloader({
               (t) => t.trackId === resolvedTrackId,
             );
             const resolvedInitialPct =
-              resolvedMatchingTrack && summaryDuration > 0
+              resolvedMatchingTrack?.progressPct ??
+              (resolvedMatchingTrack && summaryDuration > 0
                 ? Math.min(
-                    99,
-                    Math.round((resolvedMatchingTrack.processedSeconds / summaryDuration) * 100),
+                    79,
+                    Math.round((resolvedMatchingTrack.processedSeconds / summaryDuration) * 80),
                   )
-                : 0;
+                : 0);
 
             const updated: CaptionQueueItem =
               existing.status === 'done' || existing.status === 'error'
@@ -988,9 +1112,10 @@ export function useFolderCaptionPreloader({
           const matchingTrack = summary?.tracks.find((t) => t.trackId === targetTrackId);
           const summaryDuration = summary?.duration ?? 0;
           const cachedPct =
-            matchingTrack && summaryDuration > 0
-              ? Math.min(99, Math.round((matchingTrack.processedSeconds / summaryDuration) * 100))
-              : 0;
+            matchingTrack?.progressPct ??
+            (matchingTrack && summaryDuration > 0
+              ? Math.min(79, Math.round((matchingTrack.processedSeconds / summaryDuration) * 80))
+              : 0);
           const prevTrackId = item.modelPreset
             ? getCaptionTrackId({
                 modelPreset: item.modelPreset,

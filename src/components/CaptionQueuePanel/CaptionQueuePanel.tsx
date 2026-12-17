@@ -545,7 +545,8 @@ export function CaptionQueuePanel({
                         <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] text-neutral-400">
                           {isProcessing && (
                             <span className="tabular-nums text-emerald-300">
-                              Generating {item.progressPct}%
+                              {item.phase === 'translating' ? 'Dịch Việt' : 'Sub gốc'}{' '}
+                              {item.progressPct}%
                               {activeEtaSeconds !== null
                                 ? ` · ${formatDurationEta(activeEtaSeconds)} left`
                                 : ' · Estimating...'}
@@ -684,9 +685,9 @@ export function CaptionQueuePanel({
           )}
           <span className="max-w-[240px] truncate tabular-nums font-medium">
             {modelProgress
-              ? `Loading AI (${modelProgress.stage === 'asr' ? activePreset : 'EN→VI'})${modelProgress.progress > 0 ? ` ${modelProgress.progress}%` : '...'}`
+              ? `Loading AI (${modelProgress.stage === 'asr' ? `P1 · ${activePreset}` : 'P2 · Ollama'})${modelProgress.progress > 0 ? ` ${modelProgress.progress}%` : '...'}`
               : activeItem
-                ? `${activeItem.name} (${activeItem.progressPct}%${
+                ? `${activeItem.name} (${activeItem.phase === 'translating' ? 'Dịch ' : 'ASR '}${activeItem.progressPct}%${
                     activeEtaSeconds !== null ? ` · ${formatDurationEta(activeEtaSeconds)}` : ''
                   })`
                 : waitingCount > 0
