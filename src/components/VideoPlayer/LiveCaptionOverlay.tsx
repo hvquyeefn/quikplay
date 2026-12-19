@@ -55,8 +55,8 @@ export function LiveCaptionOverlay({
     ? 'bottom-2 left-2 right-2'
     : isFullscreen
       ? showFsControls
-        ? 'bottom-20 left-6 right-6'
-        : 'bottom-6 left-6 right-6'
+        ? 'bottom-20 left-6 right-6 pb-[env(safe-area-inset-bottom)]'
+        : 'bottom-6 left-6 right-6 pb-[env(safe-area-inset-bottom)]'
       : 'bottom-3 left-3 right-3';
 
   const viClass = isPipActive ? 'text-[11px] leading-tight' : VI_FONT_CLASSES[fontSize];

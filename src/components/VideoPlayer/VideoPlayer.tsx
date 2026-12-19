@@ -64,6 +64,7 @@ export function VideoPlayer({
     videoAspectRatio,
     playbackRate,
     isFullscreen,
+    isWebFullscreen,
     isNativeVideoFullscreen,
     isPipSupported,
     isPipActive,
@@ -94,6 +95,7 @@ export function VideoPlayer({
   const dismissedWhileCoveredRef = useRef(false);
   const fsHideTimerRef = useRef<number | null>(null);
   const controlsHoveredRef = useRef(false);
+  const suppressNextVideoClickRef = useRef(false);
   const [isControlsPopupOpen, setIsControlsPopupOpen] = useState(false);
   const [showFsControls, setShowFsControls] = useState(true);
   const [isResizing, setIsResizing] = useState(false);
@@ -560,6 +562,7 @@ export function VideoPlayer({
             onMouseMove={isFullscreen ? revealFsControls : undefined}
             onMouseDown={isFullscreen ? revealFsControls : undefined}
             onMouseLeave={isFullscreen ? hideFsControls : undefined}
+            onTouchStart={isFullscreen ? revealFsControls : undefined}
             style={
               isPipActive
                 ? { width: `${pipWidth}px`, height: `${pipHeight}px` }
@@ -568,11 +571,15 @@ export function VideoPlayer({
             className={
               isPipActive
                 ? 'group/pip fixed bottom-4 left-4 z-40 overflow-hidden rounded-card border border-base-600 bg-black shadow-card'
-                : isFullscreen
-                  ? `relative flex h-full w-full flex-col bg-black ${
+                : isWebFullscreen
+                  ? `fixed inset-0 z-50 flex h-[100dvh] w-screen flex-col bg-black ${
                       showFsControls ? '' : 'cursor-none'
                     }`
-                  : 'relative w-full'
+                  : isFullscreen
+                    ? `relative flex h-full w-full flex-col bg-black ${
+                        showFsControls ? '' : 'cursor-none'
+                      }`
+                    : 'relative w-full'
             }
           >
             <div
@@ -589,7 +596,19 @@ export function VideoPlayer({
                 ref={attachVideoRef}
                 data-captions-enabled={captionSettings.enabled ? 'true' : 'false'}
                 onLoadedMetadata={handleLoadedMetadata}
-                onClick={togglePlay}
+                onTouchStart={() => {
+                  if (isFullscreen && !showFsControls) {
+                    suppressNextVideoClickRef.current = true;
+                    revealFsControls();
+                  }
+                }}
+                onClick={() => {
+                  if (suppressNextVideoClickRef.current) {
+                    suppressNextVideoClickRef.current = false;
+                    return;
+                  }
+                  togglePlay();
+                }}
                 onDoubleClick={!isPipActive ? toggleFullscreen : undefined}
                 className={`h-full w-full ${
                   isFullscreen && !showFsControls ? 'cursor-none' : 'cursor-pointer'
@@ -621,7 +640,7 @@ export function VideoPlayer({
 
               {isFullscreen && (
                 <div
-                  className={`pointer-events-none absolute inset-x-0 top-0 z-10 bg-gradient-to-b from-black/75 via-black/30 to-transparent px-5 pb-8 pt-4 transition-opacity duration-200 ${
+                  className={`pointer-events-none absolute inset-x-0 top-0 z-10 bg-gradient-to-b from-black/75 via-black/30 to-transparent pb-8 pl-[max(1.25rem,env(safe-area-inset-left))] pr-[max(1.25rem,env(safe-area-inset-right))] pt-[max(1rem,env(safe-area-inset-top))] transition-opacity duration-200 ${
                     showFsControls ? 'opacity-100' : 'opacity-0'
                   }`}
                 >
@@ -735,9 +754,13 @@ export function VideoPlayer({
                   controlsHoveredRef.current = false;
                   scheduleFsControlsHide();
                 }}
+                onTouchStart={(e) => {
+                  e.stopPropagation();
+                  revealFsControls();
+                }}
                 className={
                   isFullscreen
-                    ? `absolute inset-x-0 bottom-0 z-20 px-4 pb-4 transition-opacity duration-200 ${
+                    ? `absolute inset-x-0 bottom-0 z-20 pb-[max(1rem,env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] transition-opacity duration-200 ${
                         showFsControls ? 'opacity-100' : 'pointer-events-none opacity-0'
                       }`
                     : ''

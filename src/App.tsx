@@ -308,9 +308,7 @@ export default function App() {
       if (page === 'shortcuts') {
         player.pause();
         void player.exitPip();
-        if (document.fullscreenElement) {
-          void document.exitFullscreen().catch(() => {});
-        }
+        void player.exitFullscreen();
         if (window.location.hash !== '#/shortcuts') {
           window.location.hash = '#/shortcuts';
         }

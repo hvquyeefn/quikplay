@@ -37,8 +37,10 @@ export function useVideoPlayer(options: UseVideoPlayerOptions = {}) {
   const playbackRate = controlledPlaybackRate ?? internalPlaybackRate;
   const playbackRateRef = useRef(playbackRate);
   playbackRateRef.current = playbackRate;
-  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isDomFullscreen, setIsDomFullscreen] = useState(false);
+  const [isWebFullscreen, setIsWebFullscreen] = useState(false);
   const [isNativeVideoFullscreen, setIsNativeVideoFullscreen] = useState(false);
+  const isFullscreen = isDomFullscreen || isWebFullscreen || isNativeVideoFullscreen;
   const [pipMode, setPipMode] = useState<'none' | 'auto' | 'manual'>('none');
   const isPipActive = pipMode !== 'none';
   const [pipWidth, setPipWidth] = useState(SMALL_PLAYER_WIDTH);
@@ -121,7 +123,6 @@ export function useVideoPlayer(options: UseVideoPlayerOptions = {}) {
     video.addEventListener('canplay', onCanPlay);
     const onWebkitBeginFullscreen = () => {
       setIsNativeVideoFullscreen(true);
-      setIsFullscreen(true);
       const wantCaptions = video.dataset.captionsEnabled === 'true';
       for (let i = 0; i < video.textTracks.length; i++) {
         video.textTracks[i].mode = wantCaptions ? 'showing' : 'disabled';
@@ -129,7 +130,6 @@ export function useVideoPlayer(options: UseVideoPlayerOptions = {}) {
     };
     const onWebkitEndFullscreen = () => {
       setIsNativeVideoFullscreen(false);
-      setIsFullscreen(document.fullscreenElement === containerRef.current);
       for (let i = 0; i < video.textTracks.length; i++) {
         video.textTracks[i].mode = 'hidden';
       }
@@ -164,11 +164,32 @@ export function useVideoPlayer(options: UseVideoPlayerOptions = {}) {
 
   useEffect(() => {
     const onFullscreenChange = () => {
-      setIsFullscreen(document.fullscreenElement === containerRef.current);
+      setIsDomFullscreen(document.fullscreenElement === containerRef.current);
     };
     document.addEventListener('fullscreenchange', onFullscreenChange);
     return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
   }, []);
+
+  useEffect(() => {
+    if (!isWebFullscreen) return;
+    const prevHtmlOverflow = document.documentElement.style.overflow;
+    const prevBodyOverflow = document.body.style.overflow;
+    document.documentElement.style.overflow = 'hidden';
+    document.body.style.overflow = 'hidden';
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsWebFullscreen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+
+    return () => {
+      document.documentElement.style.overflow = prevHtmlOverflow;
+      document.body.style.overflow = prevBodyOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [isWebFullscreen]);
 
   const play = useCallback(() => videoRef.current?.play().catch(() => {}), []);
   const pause = useCallback(() => videoRef.current?.pause(), []);
@@ -230,7 +251,15 @@ export function useVideoPlayer(options: UseVideoPlayerOptions = {}) {
     if (document.fullscreenElement) {
       await document.exitFullscreen().catch(() => {});
     }
+    setIsWebFullscreen(false);
     setPipMode((prev) => (prev === 'none' ? 'manual' : 'none'));
+  }, []);
+
+  const exitFullscreen = useCallback(async () => {
+    setIsWebFullscreen(false);
+    if (document.fullscreenElement) {
+      await document.exitFullscreen().catch(() => {});
+    }
   }, []);
 
   const toggleFullscreen = useCallback(() => {
@@ -240,26 +269,20 @@ export function useVideoPlayer(options: UseVideoPlayerOptions = {}) {
       document.exitFullscreen().catch(() => {});
       return;
     }
+    if (isWebFullscreen) {
+      setIsWebFullscreen(false);
+      return;
+    }
 
     setPipMode('none');
-    const enterWebkitFullscreen = () => {
-      const videoEl = videoRef.current as
-        | (HTMLVideoElement & { webkitEnterFullscreen?: () => void })
-        | null;
-      if (!videoEl?.webkitEnterFullscreen) return;
-      const wantCaptions = videoEl.dataset.captionsEnabled === 'true';
-      for (let i = 0; i < videoEl.textTracks.length; i++) {
-        videoEl.textTracks[i].mode = wantCaptions ? 'showing' : 'disabled';
-      }
-      videoEl.webkitEnterFullscreen();
-    };
-
     if (typeof container.requestFullscreen === 'function') {
-      container.requestFullscreen().catch(enterWebkitFullscreen);
+      container.requestFullscreen().catch(() => {
+        setIsWebFullscreen(true);
+      });
     } else {
-      enterWebkitFullscreen();
+      setIsWebFullscreen(true);
     }
-  }, []);
+  }, [isWebFullscreen]);
 
   const updatePipWidth = useCallback(
     (nextWidth: number) => {
@@ -286,6 +309,7 @@ export function useVideoPlayer(options: UseVideoPlayerOptions = {}) {
     videoAspectRatio,
     playbackRate,
     isFullscreen,
+    isWebFullscreen,
     isNativeVideoFullscreen,
     isPipActive,
     isPipSupported,
@@ -300,6 +324,7 @@ export function useVideoPlayer(options: UseVideoPlayerOptions = {}) {
     seekBy,
     changePlaybackRate,
     toggleFullscreen,
+    exitFullscreen,
     togglePip,
     setAutoPip,
     exitPip,
