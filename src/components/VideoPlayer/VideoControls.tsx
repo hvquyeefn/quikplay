@@ -296,6 +296,10 @@ export function VideoControls({
         e.currentTarget.releasePointerCapture(e.pointerId);
       }
     }
+    if (e.pointerType === 'touch') {
+      setHoverState(null);
+      pendingSeekTimeRef.current = null;
+    }
   };
 
   const handlePointerLeave = () => {
@@ -341,10 +345,10 @@ export function VideoControls({
           src={previewUrl}
           muted
           playsInline
-          preload="auto"
+          preload={previewUrl.startsWith('blob:') ? 'auto' : 'metadata'}
           onLoadedMetadata={handlePreviewLoadedMetadata}
           onSeeked={handlePreviewSeeked}
-          className="hidden"
+          className="pointer-events-none absolute h-px w-px opacity-0"
         />
       )}
 

@@ -294,7 +294,7 @@ export function VideoPlayer({
         videoRef.current.src = url;
       } else if (video.streamUrl) {
         if (!videoRef.current) return;
-        setVideoObjectUrl(null);
+        setVideoObjectUrl(video.streamUrl);
         videoRef.current.src = video.streamUrl;
       } else {
         return;

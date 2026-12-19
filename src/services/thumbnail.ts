@@ -85,8 +85,8 @@ export async function generateThumbnail(source: File | string): Promise<Thumbnai
       resolve({ blob, duration: capturedDuration });
     };
 
-    // Guard against files that never fire the expected events.
-    const timeout = setTimeout(() => finish(null), 8000);
+    // Guard against files that never fire the expected events (longer grace for Wi-Fi streams).
+    const timeout = setTimeout(() => finish(null), revoke ? 8000 : 12000);
 
     video.addEventListener('loadedmetadata', () => {
       capturedDuration = normalizeDuration(video.duration);
@@ -128,5 +128,7 @@ export async function generateThumbnail(source: File | string): Promise<Thumbnai
       clearTimeout(timeout);
       finish(null);
     });
+
+    video.load();
   });
 }
