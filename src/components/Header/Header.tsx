@@ -127,23 +127,30 @@ export const Header = forwardRef<HTMLInputElement, HeaderProps>(function Header(
   };
   return (
     <header className="sticky top-0 z-20 border-b border-base-800 bg-base-950/95 backdrop-blur">
-      <div className="mx-auto flex max-w-7xl flex-col gap-2 px-4 py-2">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-2">
+      <div className="mx-auto flex max-w-7xl flex-col gap-2 px-2.5 py-1.5 sm:px-4 sm:py-2">
+        <div className="flex flex-nowrap items-center justify-between gap-1.5 sm:gap-2">
+          <div className="flex shrink-0 items-center gap-1.5 sm:min-w-0 sm:gap-2">
             <button
               type="button"
               onClick={() => onNavigatePage('library')}
-              className="flex shrink-0 items-center gap-2 rounded-md px-1 py-0.5 transition hover:opacity-85"
+              className="flex shrink-0 items-center gap-2 rounded-md px-0.5 py-0.5 transition hover:opacity-85 sm:px-1"
               title="Go to video library"
             >
               <Logo className="h-6 w-6 shrink-0 text-neutral-100" />
-              <h1 className="shrink-0 text-sm font-semibold tracking-tight text-neutral-100">
+              <h1 className="hidden shrink-0 text-sm font-semibold tracking-tight text-neutral-100 sm:inline">
                 QuikPlay
               </h1>
             </button>
             <button
               type="button"
               onClick={onChooseFolder}
+              aria-label={
+                mode === 'remote'
+                  ? 'Refresh shared library from MacBook'
+                  : folderName
+                    ? `Change folder (${folderName})`
+                    : 'Choose Folder'
+              }
               title={
                 mode === 'remote'
                   ? 'Refresh shared library from MacBook'
@@ -151,21 +158,21 @@ export const Header = forwardRef<HTMLInputElement, HeaderProps>(function Header(
                     ? `Change folder (${folderName})`
                     : 'Choose Folder'
               }
-              className="flex max-w-[180px] items-center gap-1.5 rounded-full border border-base-700 bg-base-800 px-2.5 py-1 text-xs text-neutral-300 transition hover:border-neutral-100/60 hover:bg-base-700 hover:text-white sm:max-w-[220px]"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-base-700 bg-base-800 text-xs text-neutral-300 transition hover:border-neutral-100/60 hover:bg-base-700 hover:text-white sm:h-auto sm:w-auto sm:max-w-[220px] sm:justify-start sm:gap-1.5 sm:px-2.5 sm:py-1"
             >
               <span aria-hidden="true" className="shrink-0">
                 {mode === 'remote' ? '↻' : '📁'}
               </span>
-              <span className="truncate">
+              <span className="hidden truncate sm:inline">
                 {folderName ?? (mode === 'remote' ? 'Refresh Library' : 'Choose Folder')}
               </span>
             </button>
           </div>
 
-          <div className="flex flex-1 flex-wrap items-center justify-end gap-2 sm:flex-initial">
+          <div className="flex min-w-0 flex-1 items-center justify-end gap-1.5 sm:flex-initial sm:gap-2">
             <SearchBar ref={searchRef} value={search} onChange={onSearchChange} />
 
-            <div ref={seekContainerRef} className="relative">
+            <div ref={seekContainerRef} className="relative shrink-0">
               <button
                 type="button"
                 onClick={() => {
@@ -177,13 +184,13 @@ export const Header = forwardRef<HTMLInputElement, HeaderProps>(function Header(
                 aria-expanded={seekMenuOpen}
                 aria-label={`Seek step ${seekSeconds} seconds`}
                 title="Seek step in seconds (applies to all videos and folders)"
-                className={`flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs transition ${
+                className={`flex items-center gap-1 rounded-full border px-2 py-1.5 text-xs transition sm:gap-1.5 sm:px-3 ${
                   seekMenuOpen
                     ? 'border-neutral-100 bg-white/15 text-white'
                     : 'border-base-700 bg-base-800 text-neutral-300 hover:border-base-600 hover:text-white'
                 }`}
               >
-                <span className="text-neutral-400">Seek</span>
+                <span className="hidden text-neutral-400 sm:inline">Seek</span>
                 <span className="font-medium tabular-nums text-neutral-100">{seekSeconds}s</span>
               </button>
 
@@ -196,7 +203,7 @@ export const Header = forwardRef<HTMLInputElement, HeaderProps>(function Header(
               )}
             </div>
 
-            <div ref={speedContainerRef} className="relative">
+            <div ref={speedContainerRef} className="relative shrink-0">
               <button
                 type="button"
                 onClick={() => {
@@ -208,14 +215,17 @@ export const Header = forwardRef<HTMLInputElement, HeaderProps>(function Header(
                 aria-expanded={speedMenuOpen}
                 aria-label={`Playback speed ${playbackRate.toFixed(2)}x`}
                 title="Playback speed (applies to all videos)"
-                className={`flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs transition ${
+                className={`flex items-center gap-1 rounded-full border px-2 py-1.5 text-xs transition sm:gap-1.5 sm:px-3 ${
                   speedMenuOpen
                     ? 'border-neutral-100 bg-white/15 text-white'
                     : 'border-base-700 bg-base-800 text-neutral-300 hover:border-base-600 hover:text-white'
                 }`}
               >
-                <span className="text-neutral-400">Speed</span>
-                <span className="font-medium tabular-nums text-neutral-100">
+                <span className="hidden text-neutral-400 sm:inline">Speed</span>
+                <span className="font-medium tabular-nums text-neutral-100 sm:hidden">
+                  {Number(playbackRate.toFixed(2))}x
+                </span>
+                <span className="hidden font-medium tabular-nums text-neutral-100 sm:inline">
                   {playbackRate.toFixed(2)}x
                 </span>
               </button>
@@ -230,7 +240,7 @@ export const Header = forwardRef<HTMLInputElement, HeaderProps>(function Header(
             </div>
 
             {mode === 'local' && (
-              <div ref={wifiContainerRef} className="relative">
+              <div ref={wifiContainerRef} className="relative hidden shrink-0 sm:block">
                 <button
                   type="button"
                   onClick={() => {
@@ -325,7 +335,7 @@ export const Header = forwardRef<HTMLInputElement, HeaderProps>(function Header(
               }}
               aria-current={currentPage === 'shortcuts' ? 'page' : undefined}
               title="Manage keyboard shortcuts"
-              className={`flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs transition ${
+              className={`hidden items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs transition sm:flex ${
                 currentPage === 'shortcuts'
                   ? 'border-neutral-100 bg-white/15 text-white'
                   : 'border-base-700 bg-base-800 text-neutral-300 hover:border-base-600 hover:text-white'
@@ -353,7 +363,7 @@ export const Header = forwardRef<HTMLInputElement, HeaderProps>(function Header(
         {continueWatching && (
           <button
             onClick={() => onContinueWatching(continueWatching)}
-            className="flex items-center justify-between gap-3 rounded-card border border-base-700 bg-base-900 px-3 py-1.5 text-left transition hover:border-neutral-100/60"
+            className="hidden items-center justify-between gap-3 rounded-card border border-base-700 bg-base-900 px-3 py-1.5 text-left transition hover:border-neutral-100/60 sm:flex"
           >
             <div className="flex min-w-0 items-center gap-2 text-xs">
               <span className="shrink-0 text-[10px] font-medium uppercase tracking-wide text-neutral-500">

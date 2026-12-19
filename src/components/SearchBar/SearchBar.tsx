@@ -10,7 +10,7 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
   ref,
 ) {
   return (
-    <div className="relative w-full sm:w-56 md:w-64">
+    <div className="relative min-w-0 flex-1 sm:w-56 sm:flex-initial md:w-64">
       <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-xs text-neutral-500">
         🔍
       </span>
@@ -20,7 +20,7 @@ export const SearchBar = forwardRef<HTMLInputElement, SearchBarProps>(function S
         value={value}
         onChange={(e) => onChange(e.target.value)}
         placeholder="Search videos..."
-        className="w-full rounded-full border border-base-700 bg-base-800 py-1.5 pl-8 pr-3 text-xs text-neutral-200 placeholder:text-neutral-500 focus:border-neutral-100 focus:outline-none"
+        className="w-full min-w-0 rounded-full border border-base-700 bg-base-800 py-1.5 pl-7 pr-2.5 text-xs text-neutral-200 placeholder:text-neutral-500 focus:border-neutral-100 focus:outline-none sm:pl-8 sm:pr-3"
       />
     </div>
   );
