@@ -734,6 +734,7 @@ export default function App() {
                 <VideoPlayer
                   video={activeVideo}
                   player={player}
+                  seekSeconds={seekSeconds}
                   savedProgress={progress.savedProgress}
                   loadedProgressVideoId={progress.loadedProgressVideoId}
                   sizeSetting={sizeSetting}

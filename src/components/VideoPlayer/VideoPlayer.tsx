@@ -24,6 +24,7 @@ const MAX_CUSTOM_WIDTH = 1400;
 interface VideoPlayerProps {
   video: LibraryVideo | null;
   player: ReturnType<typeof useVideoPlayer>;
+  seekSeconds: number;
   savedProgress: VideoProgress | null;
   loadedProgressVideoId: string | null;
   sizeSetting: PlayerSizeSetting;
@@ -40,9 +41,16 @@ interface VideoPlayerProps {
   onUpdateCaptionSettings: (patch: Partial<CaptionSettings>) => void;
 }
 
+const DOUBLE_TAP_WINDOW_MS = 320;
+const SEEK_STREAK_WINDOW_MS = 700;
+const SINGLE_TAP_DELAY_MS = 240;
+const TAP_MAX_MOVE_PX = 16;
+const TAP_MAX_DURATION_MS = 280;
+
 export function VideoPlayer({
   video,
   player,
+  seekSeconds,
   savedProgress,
   loadedProgressVideoId,
   sizeSetting,
@@ -74,6 +82,7 @@ export function VideoPlayer({
     togglePlay,
     registerTogglePlayInterceptor,
     seekTo,
+    seekBy,
     changePlaybackRate,
     toggleFullscreen,
     togglePip,
@@ -96,6 +105,67 @@ export function VideoPlayer({
   const fsHideTimerRef = useRef<number | null>(null);
   const controlsHoveredRef = useRef(false);
   const suppressNextVideoClickRef = useRef(false);
+  const lastTouchTimeRef = useRef(0);
+  const touchStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
+  const lastTapRef = useRef<{ side: 'left' | 'right' | 'center'; time: number } | null>(null);
+  const singleTapTimerRef = useRef<number | null>(null);
+  const seekFeedbackTimerRef = useRef<number | null>(null);
+  const [seekFeedback, setSeekFeedback] = useState<{
+    side: 'left' | 'right';
+    seconds: number;
+    seq: number;
+  } | null>(null);
+  const seekFeedbackRef = useRef<{ side: 'left' | 'right'; seconds: number; time: number; seq: number } | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (singleTapTimerRef.current !== null) window.clearTimeout(singleTapTimerRef.current);
+      if (seekFeedbackTimerRef.current !== null) window.clearTimeout(seekFeedbackTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    setSeekFeedback(null);
+    seekFeedbackRef.current = null;
+    lastTapRef.current = null;
+    if (singleTapTimerRef.current !== null) {
+      window.clearTimeout(singleTapTimerRef.current);
+      singleTapTimerRef.current = null;
+    }
+    if (seekFeedbackTimerRef.current !== null) {
+      window.clearTimeout(seekFeedbackTimerRef.current);
+      seekFeedbackTimerRef.current = null;
+    }
+  }, [video?.id]);
+
+  const triggerSideSeek = useCallback(
+    (side: 'left' | 'right') => {
+      const step = Math.round(seekSeconds * 10) / 10;
+      seekBy(side === 'left' ? -step : step);
+
+      const now = Date.now();
+      const prev = seekFeedbackRef.current;
+      const isStreak = prev && prev.side === side && now - prev.time < SEEK_STREAK_WINDOW_MS;
+      const next = {
+        side,
+        seconds: isStreak ? Math.round((prev.seconds + step) * 10) / 10 : step,
+        time: now,
+        seq: (prev?.seq ?? 0) + 1,
+      };
+      seekFeedbackRef.current = next;
+      setSeekFeedback({ side: next.side, seconds: next.seconds, seq: next.seq });
+
+      if (seekFeedbackTimerRef.current !== null) {
+        window.clearTimeout(seekFeedbackTimerRef.current);
+      }
+      seekFeedbackTimerRef.current = window.setTimeout(() => {
+        seekFeedbackTimerRef.current = null;
+        seekFeedbackRef.current = null;
+        setSeekFeedback(null);
+      }, SEEK_STREAK_WINDOW_MS);
+    },
+    [seekBy, seekSeconds],
+  );
   const [isControlsPopupOpen, setIsControlsPopupOpen] = useState(false);
   const [showFsControls, setShowFsControls] = useState(true);
   const [isResizing, setIsResizing] = useState(false);
@@ -485,6 +555,102 @@ export function VideoPlayer({
     return () => window.removeEventListener('keydown', revealFsControls);
   }, [isFullscreen, revealFsControls]);
 
+  const runSingleTapAction = useCallback(
+    (wasControlsHidden: boolean) => {
+      if (isFullscreen && wasControlsHidden) {
+        revealFsControls();
+        return;
+      }
+      if (isFullscreen) {
+        revealFsControls();
+      }
+      togglePlay();
+    },
+    [isFullscreen, revealFsControls, togglePlay],
+  );
+
+  const handleVideoTouchStart = useCallback((e: React.TouchEvent<HTMLVideoElement>) => {
+    if (e.touches.length !== 1) {
+      touchStartRef.current = null;
+      return;
+    }
+    const touch = e.touches[0];
+    touchStartRef.current = { x: touch.clientX, y: touch.clientY, time: Date.now() };
+  }, []);
+
+  const handleVideoTouchEnd = useCallback(
+    (e: React.TouchEvent<HTMLVideoElement>) => {
+      const start = touchStartRef.current;
+      touchStartRef.current = null;
+      if (!start || e.changedTouches.length !== 1) return;
+
+      const touch = e.changedTouches[0];
+      const dx = touch.clientX - start.x;
+      const dy = touch.clientY - start.y;
+      const elapsed = Date.now() - start.time;
+      if (Math.hypot(dx, dy) > TAP_MAX_MOVE_PX || elapsed > TAP_MAX_DURATION_MS) return;
+
+      const now = Date.now();
+      const wasControlsHidden = isFullscreen && !showFsControls;
+      lastTouchTimeRef.current = now;
+      suppressNextVideoClickRef.current = true;
+
+      if (isPipActive || resumeChoice === 'pending') {
+        runSingleTapAction(wasControlsHidden);
+        return;
+      }
+
+      const rect = e.currentTarget.getBoundingClientRect();
+      const ratio = rect.width > 0 ? (touch.clientX - rect.left) / rect.width : 0.5;
+      const side: 'left' | 'right' | 'center' =
+        ratio < 0.35 ? 'left' : ratio > 0.65 ? 'right' : 'center';
+
+      // Keep accumulating if user continues tapping the same side during an active seek streak.
+      const activeStreak = seekFeedbackRef.current;
+      if (
+        side !== 'center' &&
+        activeStreak &&
+        activeStreak.side === side &&
+        now - activeStreak.time < SEEK_STREAK_WINDOW_MS
+      ) {
+        if (singleTapTimerRef.current !== null) {
+          window.clearTimeout(singleTapTimerRef.current);
+          singleTapTimerRef.current = null;
+        }
+        lastTapRef.current = { side, time: now };
+        triggerSideSeek(side);
+        return;
+      }
+
+      const prevTap = lastTapRef.current;
+      if (side !== 'center' && prevTap && prevTap.side === side && now - prevTap.time < DOUBLE_TAP_WINDOW_MS) {
+        if (singleTapTimerRef.current !== null) {
+          window.clearTimeout(singleTapTimerRef.current);
+          singleTapTimerRef.current = null;
+        }
+        lastTapRef.current = null;
+        triggerSideSeek(side);
+        return;
+      }
+
+      lastTapRef.current = { side, time: now };
+      if (singleTapTimerRef.current !== null) {
+        window.clearTimeout(singleTapTimerRef.current);
+        singleTapTimerRef.current = null;
+      }
+
+      if (side === 'center') {
+        runSingleTapAction(wasControlsHidden);
+      } else {
+        singleTapTimerRef.current = window.setTimeout(() => {
+          singleTapTimerRef.current = null;
+          runSingleTapAction(wasControlsHidden);
+        }, SINGLE_TAP_DELAY_MS);
+      }
+    },
+    [isFullscreen, showFsControls, isPipActive, resumeChoice, runSingleTapAction, triggerSideSeek],
+  );
+
   // Custom-size drag resize handle for main player.
   const startResize = useCallback(
     (e: React.MouseEvent) => {
@@ -562,7 +728,6 @@ export function VideoPlayer({
             onMouseMove={isFullscreen ? revealFsControls : undefined}
             onMouseDown={isFullscreen ? revealFsControls : undefined}
             onMouseLeave={isFullscreen ? hideFsControls : undefined}
-            onTouchStart={isFullscreen ? revealFsControls : undefined}
             style={
               isPipActive
                 ? { width: `${pipWidth}px`, height: `${pipHeight}px` }
@@ -596,21 +761,27 @@ export function VideoPlayer({
                 ref={attachVideoRef}
                 data-captions-enabled={captionSettings.enabled ? 'true' : 'false'}
                 onLoadedMetadata={handleLoadedMetadata}
-                onTouchStart={() => {
-                  if (isFullscreen && !showFsControls) {
-                    suppressNextVideoClickRef.current = true;
-                    revealFsControls();
-                  }
-                }}
+                onTouchStart={handleVideoTouchStart}
+                onTouchEnd={handleVideoTouchEnd}
                 onClick={() => {
                   if (suppressNextVideoClickRef.current) {
                     suppressNextVideoClickRef.current = false;
                     return;
                   }
+                  if (Date.now() - lastTouchTimeRef.current < 500) {
+                    return;
+                  }
                   togglePlay();
                 }}
-                onDoubleClick={!isPipActive ? toggleFullscreen : undefined}
-                className={`h-full w-full ${
+                onDoubleClick={
+                  !isPipActive
+                    ? () => {
+                        if (Date.now() - lastTouchTimeRef.current < 600) return;
+                        toggleFullscreen();
+                      }
+                    : undefined
+                }
+                className={`h-full w-full touch-manipulation select-none ${
                   isFullscreen && !showFsControls ? 'cursor-none' : 'cursor-pointer'
                 } ${isPipActive ? 'object-cover' : 'object-contain'}`}
                 playsInline
@@ -626,6 +797,28 @@ export function VideoPlayer({
                   />
                 )}
               </video>
+
+              {seekFeedback && (
+                <div
+                  key={seekFeedback.seq}
+                  aria-live="polite"
+                  className={`pointer-events-none absolute inset-y-0 z-20 flex w-[35%] items-center justify-center animate-fadeIn ${
+                    seekFeedback.side === 'left'
+                      ? 'left-0 bg-gradient-to-r from-white/15 to-transparent'
+                      : 'right-0 bg-gradient-to-l from-white/15 to-transparent'
+                  }`}
+                >
+                  <div className="flex flex-col items-center gap-0.5 rounded-full bg-black/55 px-3.5 py-2 text-white backdrop-blur-sm">
+                    <span className="text-sm font-bold leading-none tracking-tight">
+                      {seekFeedback.side === 'left' ? '«' : '»'}
+                    </span>
+                    <span className="text-xs font-semibold tabular-nums">
+                      {seekFeedback.side === 'left' ? '-' : '+'}
+                      {seekFeedback.seconds}s
+                    </span>
+                  </div>
+                </div>
+              )}
 
               <LiveCaptionOverlay
                 enabled={captionSettings.enabled && resumeChoice !== 'pending' && !isNativeVideoFullscreen}
