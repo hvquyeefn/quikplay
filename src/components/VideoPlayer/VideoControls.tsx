@@ -27,6 +27,7 @@ interface VideoControlsProps {
   playbackRate: number;
   isFullscreen: boolean;
   rotationDeg?: 0 | 90 | -90;
+  hidePlayerSize?: boolean;
   isPipSupported: boolean;
   isPipActive: boolean;
   sizePreset: PlayerSizePreset;
@@ -71,6 +72,7 @@ export function VideoControls({
   playbackRate,
   isFullscreen,
   rotationDeg = 0,
+  hidePlayerSize = false,
   isPipSupported,
   isPipActive,
   sizePreset,
@@ -104,10 +106,10 @@ export function VideoControls({
   }, [optionsOpen, onPopupOpenChange]);
 
   useEffect(() => {
-    if (isFullscreen && optionsView === 'size') {
+    if ((isFullscreen || hidePlayerSize) && optionsView === 'size') {
       setOptionsView('main');
     }
-  }, [isFullscreen, optionsView]);
+  }, [isFullscreen, hidePlayerSize, optionsView]);
 
   useEffect(() => {
     if (!hasSavedSubtitles && optionsView === 'captions') {
@@ -543,7 +545,7 @@ export function VideoControls({
             aria-label="More playback options"
             aria-haspopup="dialog"
             aria-expanded={optionsOpen}
-            title={isFullscreen ? 'Playback & caption options' : 'Speed, captions & player size'}
+            title={isFullscreen || hidePlayerSize ? 'Playback & caption options' : 'Speed, captions & player size'}
             className={`flex h-7 w-7 items-center justify-center rounded-md transition ${
               optionsOpen
                 ? 'bg-white/15 text-white'
@@ -603,7 +605,7 @@ export function VideoControls({
                       </span>
                     </button>
                   )}
-                  {!isFullscreen && (
+                  {!isFullscreen && !hidePlayerSize && (
                     <button
                       type="button"
                       onClick={() => setOptionsView('size')}
@@ -785,7 +787,7 @@ export function VideoControls({
                 </div>
               )}
 
-              {optionsView === 'size' && !isFullscreen && (
+              {optionsView === 'size' && !isFullscreen && !hidePlayerSize && (
                 <div className="flex flex-col gap-0.5">
                   <button
                     type="button"

@@ -1038,6 +1038,7 @@ export function VideoPlayer({
                   playbackRate={playbackRate}
                   isFullscreen={isFullscreen}
                   rotationDeg={webFsRotation}
+                  hidePlayerSize={isMobileOrTouch}
                   isPipSupported={isPipSupported}
                   isPipActive={isPipActive}
                   sizePreset={sizeSetting.preset}
@@ -1071,7 +1072,7 @@ export function VideoPlayer({
         </div>
 
         {/* Drag handle for custom width */}
-        {!isPipActive && (
+        {!isPipActive && !isMobileOrTouch && (
           <div
             onMouseDown={startResize}
             className={`absolute -right-1.5 top-0 h-full w-3 cursor-ew-resize ${
