@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MouseEvent, type TouchEvent } from 'react';
+import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import { useVideoPreview } from '../../hooks/useVideoPreview';
 import {
   CAPTION_QUALITY_PROFILES,
@@ -18,9 +18,6 @@ export interface VideoQueueEntry {
   status: CaptionQueueItemStatus;
   progressPct: number;
 }
-
-const TOUCH_PREVIEW_DELAY_MS = 180;
-const TOUCH_SCROLL_CANCEL_PX = 10;
 
 interface VideoCardProps {
   video: LibraryVideo;
@@ -76,18 +73,6 @@ export function VideoCard({
   const preloadingPct = queueEntry?.progressPct ?? 0;
   const [menuOpen, setMenuOpen] = useState(false);
   const menuContainerRef = useRef<HTMLDivElement>(null);
-  const longPressTimerRef = useRef<number | null>(null);
-  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
-  const suppressNextClickRef = useRef(false);
-  const lastTouchAtRef = useRef(0);
-
-  useEffect(() => {
-    return () => {
-      if (longPressTimerRef.current !== null) {
-        window.clearTimeout(longPressTimerRef.current);
-      }
-    };
-  }, []);
 
   const preview = useVideoPreview({
     videoId: video.id,
@@ -113,75 +98,24 @@ export function VideoCard({
       : 0;
 
   const handleClick = () => {
-    if (suppressNextClickRef.current) {
-      suppressNextClickRef.current = false;
-      return;
-    }
     setMenuOpen(false);
     preview.stopPreview();
     onSelect(video);
   };
 
-  const clearLongPress = () => {
-    if (longPressTimerRef.current !== null) {
-      window.clearTimeout(longPressTimerRef.current);
-      longPressTimerRef.current = null;
-    }
-  };
-
-  const handleCardTouchStart = (e: TouchEvent<HTMLButtonElement>) => {
-    if (e.touches.length !== 1) return;
-    lastTouchAtRef.current = Date.now();
-    suppressNextClickRef.current = false;
-    const touch = e.touches[0];
-    touchStartRef.current = { x: touch.clientX, y: touch.clientY };
-    clearLongPress();
-    longPressTimerRef.current = window.setTimeout(() => {
-      longPressTimerRef.current = null;
-      suppressNextClickRef.current = true;
-      if (!preview.isReady && !preview.isLoading) {
-        preview.startPreview(true);
-      }
-    }, TOUCH_PREVIEW_DELAY_MS);
-  };
-
-  const handleCardTouchMove = (e: TouchEvent<HTMLButtonElement>) => {
-    const start = touchStartRef.current;
-    if (!start || e.touches.length !== 1) return;
-    const touch = e.touches[0];
-    if (Math.hypot(touch.clientX - start.x, touch.clientY - start.y) > TOUCH_SCROLL_CANCEL_PX) {
-      clearLongPress();
-    }
-  };
-
-  const handleCardTouchEnd = () => {
-    lastTouchAtRef.current = Date.now();
-    touchStartRef.current = null;
-    clearLongPress();
-  };
+  const canHover = () =>
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(hover: hover) and (pointer: fine)').matches;
 
   const handleMouseEnter = () => {
-    if (Date.now() - lastTouchAtRef.current < 800) return;
+    if (!canHover()) return;
     preview.handlers.onMouseEnter();
   };
 
   const handleMouseLeave = () => {
-    if (Date.now() - lastTouchAtRef.current < 800) return;
+    if (!canHover()) return;
     preview.handlers.onMouseLeave();
-  };
-
-  const handleTouchScrub = (e: TouchEvent<HTMLDivElement>) => {
-    if (e.touches.length !== 1) return;
-    e.stopPropagation();
-    lastTouchAtRef.current = Date.now();
-    const touch = e.touches[0];
-    preview.handlers.onScrubMove(touch.clientX, e.currentTarget.getBoundingClientRect());
-  };
-
-  const handleTouchScrubEnd = (e: TouchEvent<HTMLDivElement>) => {
-    e.stopPropagation();
-    lastTouchAtRef.current = Date.now();
-    preview.handlers.onScrubLeave();
   };
 
   useEffect(() => {
@@ -230,17 +164,8 @@ export function VideoCard({
           onClick={handleClick}
           onMouseEnter={handleMouseEnter}
           onMouseLeave={handleMouseLeave}
-          onTouchStart={handleCardTouchStart}
-          onTouchMove={handleCardTouchMove}
-          onTouchEnd={handleCardTouchEnd}
-          onTouchCancel={handleCardTouchEnd}
-          onContextMenu={(e) => {
-            if (Date.now() - lastTouchAtRef.current < 1000) {
-              e.preventDefault();
-            }
-          }}
           aria-label={`Play ${video.name}`}
-          className="thumb-hover relative block aspect-video w-full select-none overflow-hidden rounded-card bg-base-800 text-left"
+          className="thumb-hover relative block aspect-video w-full overflow-hidden rounded-card bg-base-800 text-left"
         >
         {video.thumbnailUrl ? (
           <img
@@ -354,11 +279,7 @@ export function VideoCard({
           <div
             onMouseMove={handleScrubMove}
             onMouseLeave={preview.handlers.onScrubLeave}
-            onTouchStart={handleTouchScrub}
-            onTouchMove={handleTouchScrub}
-            onTouchEnd={handleTouchScrubEnd}
-            onTouchCancel={handleTouchScrubEnd}
-            className="absolute inset-x-0 bottom-0 flex h-8 cursor-ew-resize touch-none items-end sm:h-7"
+            className="absolute inset-x-0 bottom-0 flex h-7 cursor-ew-resize items-end"
             title="Move cursor along timeline to scrub preview"
           >
             <div
