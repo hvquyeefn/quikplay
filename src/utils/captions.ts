@@ -191,6 +191,48 @@ export function buildSrtContent(cues: CaptionCue[], mode: CaptionDisplayMode): s
     .join('\n');
 }
 
+function formatVttTimestamp(seconds: number): string {
+  const totalMs = Math.max(0, Math.round(seconds * 1000));
+  const hrs = Math.floor(totalMs / 3_600_000);
+  const mins = Math.floor((totalMs % 3_600_000) / 60_000);
+  const secs = Math.floor((totalMs % 60_000) / 1000);
+  const ms = totalMs % 1000;
+  const pad = (n: number, len = 2) => String(n).padStart(len, '0');
+  return `${pad(hrs)}:${pad(mins)}:${pad(secs)}.${pad(ms, 3)}`;
+}
+
+function sanitizeVttText(text: string): string {
+  return text
+    .replace(/\r\n?/g, '\n')
+    .replace(/\n{2,}/g, '\n')
+    .replace(/-->/g, '→')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .trim();
+}
+
+export function buildVttContent(cues: CaptionCue[], mode: CaptionDisplayMode): string {
+  const lines: string[] = ['WEBVTT', ''];
+  for (const cue of cues) {
+    const start = Math.max(0, cue.start);
+    const end = Math.max(start + 0.05, cue.end);
+    const en = sanitizeVttText(cue.en);
+    const vi = sanitizeVttText(cue.vi);
+    const primary = vi || en;
+    const text =
+      mode === 'bilingual'
+        ? en && primary && en !== primary
+          ? `${en}\n${primary}`
+          : primary || en
+        : mode === 'en'
+          ? en || primary
+          : primary;
+    if (!text) continue;
+    lines.push(`${formatVttTimestamp(start)} --> ${formatVttTimestamp(end)}`, text, '');
+  }
+  return `${lines.join('\n')}\n`;
+}
+
 export function downloadSrtFile(videoName: string, cues: CaptionCue[], mode: CaptionDisplayMode): void {
   if (cues.length === 0) return;
   const content = buildSrtContent(cues, mode);

@@ -38,6 +38,7 @@ export function useVideoPlayer(options: UseVideoPlayerOptions = {}) {
   const playbackRateRef = useRef(playbackRate);
   playbackRateRef.current = playbackRate;
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isNativeVideoFullscreen, setIsNativeVideoFullscreen] = useState(false);
   const [pipMode, setPipMode] = useState<'none' | 'auto' | 'manual'>('none');
   const isPipActive = pipMode !== 'none';
   const [pipWidth, setPipWidth] = useState(SMALL_PLAYER_WIDTH);
@@ -118,8 +119,26 @@ export function useVideoPlayer(options: UseVideoPlayerOptions = {}) {
     video.addEventListener('seeked', onSeeked);
     video.addEventListener('loadedmetadata', onLoadedMetadata);
     video.addEventListener('canplay', onCanPlay);
+    const onWebkitBeginFullscreen = () => {
+      setIsNativeVideoFullscreen(true);
+      setIsFullscreen(true);
+      const wantCaptions = video.dataset.captionsEnabled === 'true';
+      for (let i = 0; i < video.textTracks.length; i++) {
+        video.textTracks[i].mode = wantCaptions ? 'showing' : 'disabled';
+      }
+    };
+    const onWebkitEndFullscreen = () => {
+      setIsNativeVideoFullscreen(false);
+      setIsFullscreen(document.fullscreenElement === containerRef.current);
+      for (let i = 0; i < video.textTracks.length; i++) {
+        video.textTracks[i].mode = 'hidden';
+      }
+    };
+
     video.addEventListener('durationchange', onDurationChange);
     video.addEventListener('emptied', onEmptied);
+    video.addEventListener('webkitbeginfullscreen', onWebkitBeginFullscreen);
+    video.addEventListener('webkitendfullscreen', onWebkitEndFullscreen);
 
     return () => {
       video.removeEventListener('play', onPlay);
@@ -131,6 +150,8 @@ export function useVideoPlayer(options: UseVideoPlayerOptions = {}) {
       video.removeEventListener('canplay', onCanPlay);
       video.removeEventListener('durationchange', onDurationChange);
       video.removeEventListener('emptied', onEmptied);
+      video.removeEventListener('webkitbeginfullscreen', onWebkitBeginFullscreen);
+      video.removeEventListener('webkitendfullscreen', onWebkitEndFullscreen);
     };
   }, [videoElement, resetPlaybackState]);
 
@@ -225,7 +246,12 @@ export function useVideoPlayer(options: UseVideoPlayerOptions = {}) {
       const videoEl = videoRef.current as
         | (HTMLVideoElement & { webkitEnterFullscreen?: () => void })
         | null;
-      videoEl?.webkitEnterFullscreen?.();
+      if (!videoEl?.webkitEnterFullscreen) return;
+      const wantCaptions = videoEl.dataset.captionsEnabled === 'true';
+      for (let i = 0; i < videoEl.textTracks.length; i++) {
+        videoEl.textTracks[i].mode = wantCaptions ? 'showing' : 'disabled';
+      }
+      videoEl.webkitEnterFullscreen();
     };
 
     if (typeof container.requestFullscreen === 'function') {
@@ -260,6 +286,7 @@ export function useVideoPlayer(options: UseVideoPlayerOptions = {}) {
     videoAspectRatio,
     playbackRate,
     isFullscreen,
+    isNativeVideoFullscreen,
     isPipActive,
     isPipSupported,
     pipWidth: effectivePipWidth,

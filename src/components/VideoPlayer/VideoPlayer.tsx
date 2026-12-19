@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   MIN_PIP_WIDTH,
   SMALL_PLAYER_WIDTH,
@@ -7,6 +7,7 @@ import {
 import { useLiveCaptions } from '../../hooks/useLiveCaptions';
 import type { CaptionSettings } from '../../types/captions';
 import type { LibraryVideo, PlayerSizeSetting, VideoProgress } from '../../types/video';
+import { buildVttContent } from '../../utils/captions';
 import { formatTime } from '../../utils/format';
 import { LiveCaptionOverlay } from './LiveCaptionOverlay';
 import { VideoControls } from './VideoControls';
@@ -63,6 +64,7 @@ export function VideoPlayer({
     videoAspectRatio,
     playbackRate,
     isFullscreen,
+    isNativeVideoFullscreen,
     isPipSupported,
     isPipActive,
     pipWidth,
@@ -103,6 +105,42 @@ export function VideoPlayer({
     duration,
     settings: captionSettings,
   });
+
+  const nativeTrackUrl = useMemo(() => {
+    if (!video || captions.cues.length === 0) return null;
+    if (video.streamUrl) {
+      const trackParam = captions.activeTrackId
+        ? `&trackId=${encodeURIComponent(captions.activeTrackId)}`
+        : '';
+      return `/__quikplay_remote/subtitles.vtt?videoId=${encodeURIComponent(video.id)}&mode=${encodeURIComponent(captionSettings.displayMode)}${trackParam}`;
+    }
+    const vtt = buildVttContent(captions.cues, captionSettings.displayMode);
+    return URL.createObjectURL(new Blob([vtt], { type: 'text/vtt;charset=utf-8' }));
+  }, [video?.id, video?.streamUrl, captions.cues, captions.activeTrackId, captionSettings.displayMode]);
+
+  useEffect(() => {
+    if (!nativeTrackUrl || !nativeTrackUrl.startsWith('blob:')) return;
+    return () => {
+      URL.revokeObjectURL(nativeTrackUrl);
+    };
+  }, [nativeTrackUrl]);
+
+  const syncNativeTrackMode = useCallback(() => {
+    const videoEl = videoRef.current;
+    if (!videoEl) return;
+    const desiredMode: TextTrackMode = isNativeVideoFullscreen
+      ? captionSettings.enabled
+        ? 'showing'
+        : 'disabled'
+      : 'hidden';
+    for (let i = 0; i < videoEl.textTracks.length; i++) {
+      videoEl.textTracks[i].mode = desiredMode;
+    }
+  }, [videoRef, isNativeVideoFullscreen, captionSettings.enabled]);
+
+  useEffect(() => {
+    syncNativeTrackMode();
+  }, [syncNativeTrackMode, nativeTrackUrl]);
 
   // Load the selected file into the <video> element.
   useEffect(() => {
@@ -549,6 +587,7 @@ export function VideoPlayer({
             >
               <video
                 ref={attachVideoRef}
+                data-captions-enabled={captionSettings.enabled ? 'true' : 'false'}
                 onLoadedMetadata={handleLoadedMetadata}
                 onClick={togglePlay}
                 onDoubleClick={!isPipActive ? toggleFullscreen : undefined}
@@ -556,10 +595,21 @@ export function VideoPlayer({
                   isFullscreen && !showFsControls ? 'cursor-none' : 'cursor-pointer'
                 } ${isPipActive ? 'object-cover' : 'object-contain'}`}
                 playsInline
-              />
+              >
+                {nativeTrackUrl && (
+                  <track
+                    key={nativeTrackUrl}
+                    kind="subtitles"
+                    src={nativeTrackUrl}
+                    srcLang={captionSettings.displayMode === 'en' ? 'en' : 'vi'}
+                    label="QuikPlay Subtitles"
+                    onLoad={syncNativeTrackMode}
+                  />
+                )}
+              </video>
 
               <LiveCaptionOverlay
-                enabled={captionSettings.enabled && resumeChoice !== 'pending'}
+                enabled={captionSettings.enabled && resumeChoice !== 'pending' && !isNativeVideoFullscreen}
                 displayMode={captionSettings.displayMode}
                 fontSize={captionSettings.fontSize}
                 activeCue={captions.activeCue}
