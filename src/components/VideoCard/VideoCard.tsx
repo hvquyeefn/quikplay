@@ -22,6 +22,8 @@ export interface VideoQueueEntry {
 interface VideoCardProps {
   video: LibraryVideo;
   isActive: boolean;
+  isAutoPreviewing?: boolean;
+  onManualPreviewStart?: () => void;
   captionSummary?: VideoCaptionSummary;
   queueEntry?: VideoQueueEntry;
   defaultQuality?: CaptionGenerationConfig;
@@ -55,6 +57,8 @@ interface VideoCardProps {
 export function VideoCard({
   video,
   isActive,
+  isAutoPreviewing = false,
+  onManualPreviewStart,
   captionSummary,
   queueEntry,
   defaultQuality,
@@ -77,6 +81,18 @@ export function VideoCard({
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
   const suppressNextClickRef = useRef(false);
   const lastTouchAtRef = useRef(0);
+  const wasAutoPreviewingRef = useRef(false);
+
+  useEffect(() => {
+    if (isAutoPreviewing) {
+      wasAutoPreviewingRef.current = true;
+      preview.startPreview(true);
+    } else if (wasAutoPreviewingRef.current) {
+      wasAutoPreviewingRef.current = false;
+      preview.stopPreview();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAutoPreviewing]);
 
   useEffect(() => {
     return () => {
@@ -135,9 +151,11 @@ export function VideoCard({
     longPressTimerRef.current = window.setTimeout(() => {
       longPressTimerRef.current = null;
       suppressNextClickRef.current = true;
+      wasAutoPreviewingRef.current = false;
       if (preview.isReady || preview.isLoading) {
         preview.stopPreview();
       } else {
+        onManualPreviewStart?.();
         preview.startPreview(true);
       }
     }, 350);
@@ -180,16 +198,6 @@ export function VideoCard({
     e.stopPropagation();
     lastTouchAtRef.current = Date.now();
     preview.handlers.onScrubLeave();
-  };
-
-  const handleToggleMobilePreview = (e: MouseEvent<HTMLButtonElement>) => {
-    e.stopPropagation();
-    lastTouchAtRef.current = Date.now();
-    if (preview.isReady || preview.isLoading) {
-      preview.stopPreview();
-    } else {
-      preview.startPreview(true);
-    }
   };
 
   useEffect(() => {
@@ -409,38 +417,6 @@ export function VideoCard({
           )
         )}
         </button>
-
-        {/* Mobile touch-only button to start/stop video preview without opening the player */}
-        {preview.isReady || preview.isLoading ? (
-          <button
-            type="button"
-            onClick={handleToggleMobilePreview}
-            aria-label="Stop preview"
-            className="absolute right-1.5 top-1.5 z-10 h-6 w-16 rounded sm:hidden"
-          />
-        ) : (
-          <button
-            type="button"
-            onClick={handleToggleMobilePreview}
-            aria-label="Preview video"
-            className="absolute right-1.5 top-1.5 z-10 flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-white backdrop-blur-sm transition active:scale-95 sm:hidden"
-          >
-            <svg
-              className="h-3.5 w-3.5"
-              viewBox="0 0 16 16"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.5"
-              aria-hidden="true"
-            >
-              <path
-                d="M1.75 8s2.25-4 6.25-4 6.25 4 6.25 4-2.25 4-6.25 4-6.25-4-6.25-4Z"
-                strokeLinejoin="round"
-              />
-              <circle cx="8" cy="8" r="1.75" />
-            </svg>
-          </button>
-        )}
       </div>
 
       <div className="flex items-start justify-between gap-1 px-0.5">
