@@ -6,11 +6,13 @@ import {
   scanDirectory,
 } from '../services/fileSystem';
 import { computeLegacyVideoIds } from '../services/videoIdentifier';
+import { matchRemoteFolder, type RemoteLibraryResponse } from '../services/remoteLibrary';
 import { generateThumbnail, readVideoDuration, THUMBNAIL_VERSION } from '../services/thumbnail';
 import { captionStore, progressStore, thumbnailStore, videoStore } from '../services/indexedDb';
-import { subscribeRemoteDbUpdate } from '../services/sharedDbSync';
+import { subscribeRemoteDbUpdate, syncSharedDatabase } from '../services/sharedDbSync';
 import type {
   DiscoveredFolder,
+  DiscoveredVideo,
   LibraryFolder,
   LibraryVideo,
   VideoProgress,
@@ -23,6 +25,7 @@ export interface FolderBreadcrumb {
 
 interface UseVideoLibraryOptions {
   directoryHandle: FileSystemDirectoryHandle | null;
+  remoteLibrary?: RemoteLibraryResponse | null;
 }
 
 function isWithinFolder(videoFolderPath: string, targetFolderPath: string): boolean {
@@ -75,7 +78,7 @@ function buildLibraryFolders(
   return enriched;
 }
 
-export function useVideoLibrary({ directoryHandle }: UseVideoLibraryOptions) {
+export function useVideoLibrary({ directoryHandle, remoteLibrary = null }: UseVideoLibraryOptions) {
   const [videos, setVideos] = useState<LibraryVideo[]>([]);
   const [folders, setFolders] = useState<DiscoveredFolder[]>([]);
   const [currentFolderPath, setCurrentFolderPathState] = useState('');
@@ -95,7 +98,7 @@ export function useVideoLibrary({ directoryHandle }: UseVideoLibraryOptions) {
     setCurrentFolderPathState('');
     setSearch('');
     attemptedDurationRef.current.clear();
-  }, [directoryHandle]);
+  }, [directoryHandle, remoteLibrary?.mediaRoot]);
 
   // Refresh in-memory progress & metadata when shared-db sync pulls updates from another port.
   useEffect(() => {
@@ -120,7 +123,7 @@ export function useVideoLibrary({ directoryHandle }: UseVideoLibraryOptions) {
   }, []);
 
   const rescan = useCallback(async () => {
-    if (!directoryHandle) {
+    if (!directoryHandle && !remoteLibrary?.configured) {
       setVideos([]);
       setFolders([]);
       setCurrentFolderPathState('');
@@ -131,10 +134,35 @@ export function useVideoLibrary({ directoryHandle }: UseVideoLibraryOptions) {
     setScanCount(0);
 
     try {
-      const { videos: discoveredVideos, folders: discoveredFolders } = await scanDirectory(
-        directoryHandle,
-        { onProgress: setScanCount },
-      );
+      let discoveredVideos: DiscoveredVideo[];
+      let discoveredFolders: DiscoveredFolder[];
+
+      if (directoryHandle) {
+        const scanned = await scanDirectory(directoryHandle, { onProgress: setScanCount });
+        discoveredVideos = scanned.videos;
+        discoveredFolders = scanned.folders;
+        if (discoveredVideos.length > 0) {
+          void matchRemoteFolder(
+            directoryHandle.name,
+            discoveredVideos.slice(0, 3).map((v) => ({
+              relativePath: v.relativePath,
+              size: v.size,
+            })),
+          );
+        }
+      } else {
+        await syncSharedDatabase();
+        discoveredVideos = (remoteLibrary?.videos ?? []).map((v) => ({
+          id: v.id,
+          name: v.name,
+          relativePath: v.relativePath,
+          size: v.size,
+          lastModified: v.lastModified,
+          streamUrl: v.streamUrl,
+        }));
+        discoveredFolders = remoteLibrary?.folders ?? [];
+        setScanCount(discoveredVideos.length);
+      }
 
       const [existingMeta, existingProgress] = await Promise.all([
         videoStore.getAll(),
@@ -231,6 +259,7 @@ export function useVideoLibrary({ directoryHandle }: UseVideoLibraryOptions) {
           duration: meta.duration,
           addedAt: meta.addedAt,
           handle: file.handle,
+          streamUrl: file.streamUrl,
           progress,
           thumbnailUrl: null,
         });
@@ -246,7 +275,7 @@ export function useVideoLibrary({ directoryHandle }: UseVideoLibraryOptions) {
     } finally {
       setIsScanning(false);
     }
-  }, [directoryHandle]);
+  }, [directoryHandle, remoteLibrary]);
 
   useEffect(() => {
     rescan();
@@ -285,6 +314,14 @@ export function useVideoLibrary({ directoryHandle }: UseVideoLibraryOptions) {
         if (!needsThumbnail && !needsDuration) continue;
 
         try {
+          const getMediaSource = async (): Promise<File | string | null> => {
+            if (video.handle) return video.handle.getFile();
+            return video.streamUrl ?? null;
+          };
+
+          const isCurrentDirVideo = getParentPath(video.relativePath) === currentFolderPath;
+          const allowRemoteFetch = Boolean(video.handle) || isCurrentDirVideo;
+
           if (needsThumbnail) {
             const cached = await thumbnailStore.get(video.id);
             if (cancelled) return;
@@ -293,10 +330,10 @@ export function useVideoLibrary({ directoryHandle }: UseVideoLibraryOptions) {
               const url = URL.createObjectURL(cached.blob);
               setThumbnailUrls((prev) => ({ ...prev, [video.id]: url }));
 
-              if (needsDuration) {
-                const file = await video.handle.getFile();
-                if (cancelled) return;
-                const duration = await readVideoDuration(file);
+              if (needsDuration && allowRemoteFetch) {
+                const mediaSource = await getMediaSource();
+                if (cancelled || !mediaSource) return;
+                const duration = await readVideoDuration(mediaSource);
                 if (cancelled) return;
                 attemptedDurationRef.current.add(video.id);
                 if (duration != null) {
@@ -306,9 +343,11 @@ export function useVideoLibrary({ directoryHandle }: UseVideoLibraryOptions) {
               continue;
             }
 
-            const file = await video.handle.getFile();
-            if (cancelled) return;
-            const { blob, duration } = await generateThumbnail(file);
+            if (!allowRemoteFetch) continue;
+
+            const mediaSource = await getMediaSource();
+            if (cancelled || !mediaSource) return;
+            const { blob, duration } = await generateThumbnail(mediaSource);
             if (cancelled) return;
             attemptedDurationRef.current.add(video.id);
 
@@ -329,10 +368,10 @@ export function useVideoLibrary({ directoryHandle }: UseVideoLibraryOptions) {
             if (video.duration == null && duration != null) {
               await updateVideoDuration(video.id, duration);
             }
-          } else if (needsDuration) {
-            const file = await video.handle.getFile();
-            if (cancelled) return;
-            const duration = await readVideoDuration(file);
+          } else if (needsDuration && allowRemoteFetch) {
+            const mediaSource = await getMediaSource();
+            if (cancelled || !mediaSource) return;
+            const duration = await readVideoDuration(mediaSource);
             if (cancelled) return;
             attemptedDurationRef.current.add(video.id);
             if (duration != null) {
@@ -411,7 +450,7 @@ export function useVideoLibrary({ directoryHandle }: UseVideoLibraryOptions) {
   const deleteVideo = useCallback(
     async (video: LibraryVideo) => {
       if (!directoryHandle) {
-        throw new Error('No folder is currently selected.');
+        throw new Error('Deleting files is only available on the host MacBook.');
       }
 
       const granted = await ensureWritePermission(directoryHandle);
@@ -479,7 +518,7 @@ export function useVideoLibrary({ directoryHandle }: UseVideoLibraryOptions) {
   }, [decoratedVideos, currentFolderPath, search]);
 
   const breadcrumbs: FolderBreadcrumb[] = useMemo(() => {
-    const rootName = directoryHandle?.name ?? 'Root';
+    const rootName = directoryHandle?.name ?? remoteLibrary?.folderName ?? 'Root';
     const items: FolderBreadcrumb[] = [{ name: rootName, path: '' }];
     if (!currentFolderPath) return items;
 
@@ -490,7 +529,7 @@ export function useVideoLibrary({ directoryHandle }: UseVideoLibraryOptions) {
       items.push({ name: part, path: acc });
     }
     return items;
-  }, [directoryHandle, currentFolderPath]);
+  }, [directoryHandle, remoteLibrary?.folderName, currentFolderPath]);
 
   const continueWatching = useMemo(() => {
     return decoratedVideos

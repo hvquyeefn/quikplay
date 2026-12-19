@@ -9,11 +9,12 @@ const SCRUB_THROTTLE_MS = 100;
 
 interface UseVideoPreviewOptions {
   videoId: string;
-  handle: FileSystemFileHandle;
+  handle?: FileSystemFileHandle;
+  streamUrl?: string;
   duration: number | null;
 }
 
-export function useVideoPreview({ videoId, handle, duration }: UseVideoPreviewOptions) {
+export function useVideoPreview({ videoId, handle, streamUrl, duration }: UseVideoPreviewOptions) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const objectUrlRef = useRef<string | null>(null);
   const hoverTimerRef = useRef<number | null>(null);
@@ -123,22 +124,29 @@ export function useVideoPreview({ videoId, handle, duration }: UseVideoPreviewOp
 
       setIsLoading(true);
       try {
-        const file = await handle.getFile();
-        if (sessionTokenRef.current !== token) return;
+        if (handle) {
+          const file = await handle.getFile();
+          if (sessionTokenRef.current !== token) return;
 
-        if (objectUrlRef.current) {
-          URL.revokeObjectURL(objectUrlRef.current);
+          if (objectUrlRef.current) {
+            URL.revokeObjectURL(objectUrlRef.current);
+          }
+          const url = URL.createObjectURL(file);
+          objectUrlRef.current = url;
+          setPreviewUrl(url);
+        } else if (streamUrl) {
+          setPreviewUrl(streamUrl);
+        } else {
+          setIsLoading(false);
+          setHasError(true);
         }
-        const url = URL.createObjectURL(file);
-        objectUrlRef.current = url;
-        setPreviewUrl(url);
       } catch {
         if (sessionTokenRef.current !== token) return;
         setIsLoading(false);
         setHasError(true);
       }
     }, HOVER_DELAY_MS);
-  }, [handle]);
+  }, [handle, streamUrl]);
 
   const onMouseLeave = useCallback(() => {
     stopPreview();

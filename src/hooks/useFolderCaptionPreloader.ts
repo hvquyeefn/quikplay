@@ -469,6 +469,9 @@ export function useFolderCaptionPreloader({
             : false;
 
           if (!totalDuration || totalDuration <= 0 || !asrAlreadyDone) {
+            if (!liveVideo.handle) {
+              throw new Error('Subtitle generation requires opening this folder on your MacBook.');
+            }
             const file = await liveVideo.handle.getFile();
             if (itemController.signal.aborted || !isQueueRunningRef.current) {
               throw new DOMException('Aborted', 'AbortError');

@@ -12,13 +12,20 @@ function normalizeDuration(duration: number): number | null {
   return Number.isFinite(duration) && duration > 0 ? duration : null;
 }
 
+function resolveMediaSource(source: File | string): { url: string; revoke: boolean } {
+  if (typeof source === 'string') {
+    return { url: source, revoke: false };
+  }
+  return { url: URL.createObjectURL(source), revoke: true };
+}
+
 /**
- * Reads only the metadata duration (in seconds) of a video file without seeking
- * or decoding frames.
+ * Reads only the metadata duration (in seconds) of a video file or URL without
+ * seeking or decoding frames.
  */
-export async function readVideoDuration(file: File): Promise<number | null> {
+export async function readVideoDuration(source: File | string): Promise<number | null> {
   return new Promise((resolve) => {
-    const url = URL.createObjectURL(file);
+    const { url, revoke } = resolveMediaSource(source);
     const video = document.createElement('video');
     video.preload = 'metadata';
     video.muted = true;
@@ -30,7 +37,7 @@ export async function readVideoDuration(file: File): Promise<number | null> {
       if (settled) return;
       settled = true;
       clearTimeout(timeout);
-      URL.revokeObjectURL(url);
+      if (revoke) URL.revokeObjectURL(url);
       video.removeAttribute('src');
       video.load();
       resolve(duration);
@@ -53,9 +60,9 @@ export async function readVideoDuration(file: File): Promise<number | null> {
  * than 30s (or 5% of duration for videos <= 30s) and capturing the frame onto a canvas.
  * Also returns the video's duration in seconds when available.
  */
-export async function generateThumbnail(file: File): Promise<ThumbnailResult> {
+export async function generateThumbnail(source: File | string): Promise<ThumbnailResult> {
   return new Promise((resolve) => {
-    const url = URL.createObjectURL(file);
+    const { url, revoke } = resolveMediaSource(source);
     const video = document.createElement('video');
     video.preload = 'metadata';
     video.muted = true;
@@ -66,7 +73,7 @@ export async function generateThumbnail(file: File): Promise<ThumbnailResult> {
     let capturedDuration: number | null = null;
 
     const cleanup = () => {
-      URL.revokeObjectURL(url);
+      if (revoke) URL.revokeObjectURL(url);
       video.removeAttribute('src');
       video.load();
     };

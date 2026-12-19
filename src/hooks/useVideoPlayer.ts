@@ -217,9 +217,21 @@ export function useVideoPlayer(options: UseVideoPlayerOptions = {}) {
     if (!container) return;
     if (document.fullscreenElement) {
       document.exitFullscreen().catch(() => {});
+      return;
+    }
+
+    setPipMode('none');
+    const enterWebkitFullscreen = () => {
+      const videoEl = videoRef.current as
+        | (HTMLVideoElement & { webkitEnterFullscreen?: () => void })
+        | null;
+      videoEl?.webkitEnterFullscreen?.();
+    };
+
+    if (typeof container.requestFullscreen === 'function') {
+      container.requestFullscreen().catch(enterWebkitFullscreen);
     } else {
-      setPipMode('none');
-      container.requestFullscreen().catch(() => {});
+      enterWebkitFullscreen();
     }
   }, []);
 

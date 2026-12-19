@@ -9,7 +9,8 @@ export interface DiscoveredVideo {
   relativePath: string; // path within the chosen root folder
   size: number;
   lastModified: number;
-  handle: FileSystemFileHandle;
+  handle?: FileSystemFileHandle;
+  streamUrl?: string;
 }
 
 /** A subfolder discovered inside the chosen root directory. */
@@ -83,7 +84,8 @@ export interface LibraryVideo {
   lastModified: number;
   duration: number | null;
   addedAt: number;
-  handle: FileSystemFileHandle;
+  handle?: FileSystemFileHandle;
+  streamUrl?: string;
   progress: VideoProgress | null;
   thumbnailUrl: string | null;
 }
