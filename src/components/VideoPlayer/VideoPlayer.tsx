@@ -132,14 +132,23 @@ export function VideoPlayer({
       setResumeChoice('resolved');
       resetPlaybackState();
 
-      const file = await video.handle.getFile();
-      if (cancelled || !videoRef.current) return;
+      if (video.handle) {
+        const file = await video.handle.getFile();
+        if (cancelled || !videoRef.current) return;
 
-      const url = URL.createObjectURL(file);
-      objectUrlRef.current = url;
-      setVideoObjectUrl(url);
+        const url = URL.createObjectURL(file);
+        objectUrlRef.current = url;
+        setVideoObjectUrl(url);
+        videoRef.current.src = url;
+      } else if (video.streamUrl) {
+        if (!videoRef.current) return;
+        setVideoObjectUrl(null);
+        videoRef.current.src = video.streamUrl;
+      } else {
+        return;
+      }
 
-      videoRef.current.src = url;
+      if (!videoRef.current) return;
       videoRef.current.currentTime = 0;
       videoRef.current.load();
     }

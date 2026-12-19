@@ -1,4 +1,9 @@
 import { forwardRef, useEffect, useRef, useState } from 'react';
+import {
+  fetchRemoteInfo,
+  pickRemoteFolderNative,
+  type RemoteServerInfo,
+} from '../../services/remoteLibrary';
 import { Logo } from '../Logo/Logo';
 import { SearchBar } from '../SearchBar/SearchBar';
 import { SeekPopup, SpeedPopup } from '../SpeedPopup/SpeedPopup';
@@ -8,6 +13,7 @@ import { formatTime } from '../../utils/format';
 export type AppPage = 'library' | 'shortcuts';
 
 interface HeaderProps {
+  mode?: 'local' | 'remote';
   folderName: string | null;
   onChooseFolder: () => void;
   search: string;
@@ -24,6 +30,7 @@ interface HeaderProps {
 
 export const Header = forwardRef<HTMLInputElement, HeaderProps>(function Header(
   {
+    mode = 'local',
     folderName,
     onChooseFolder,
     search,
@@ -41,11 +48,17 @@ export const Header = forwardRef<HTMLInputElement, HeaderProps>(function Header(
 ) {
   const [seekMenuOpen, setSeekMenuOpen] = useState(false);
   const [speedMenuOpen, setSpeedMenuOpen] = useState(false);
+  const [wifiMenuOpen, setWifiMenuOpen] = useState(false);
+  const [remoteInfo, setRemoteInfo] = useState<RemoteServerInfo | null>(null);
+  const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
+  const [pickingShareFolder, setPickingShareFolder] = useState(false);
+  const [wifiError, setWifiError] = useState<string | null>(null);
   const seekContainerRef = useRef<HTMLDivElement>(null);
   const speedContainerRef = useRef<HTMLDivElement>(null);
+  const wifiContainerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!seekMenuOpen && !speedMenuOpen) return;
+    if (!seekMenuOpen && !speedMenuOpen && !wifiMenuOpen) return;
 
     const handlePointerDown = (e: PointerEvent) => {
       const target = e.target as Node;
@@ -55,11 +68,15 @@ export const Header = forwardRef<HTMLInputElement, HeaderProps>(function Header(
       if (speedMenuOpen && speedContainerRef.current && !speedContainerRef.current.contains(target)) {
         setSpeedMenuOpen(false);
       }
+      if (wifiMenuOpen && wifiContainerRef.current && !wifiContainerRef.current.contains(target)) {
+        setWifiMenuOpen(false);
+      }
     };
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setSeekMenuOpen(false);
         setSpeedMenuOpen(false);
+        setWifiMenuOpen(false);
       }
     };
 
@@ -69,7 +86,45 @@ export const Header = forwardRef<HTMLInputElement, HeaderProps>(function Header(
       document.removeEventListener('pointerdown', handlePointerDown);
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [seekMenuOpen, speedMenuOpen]);
+  }, [seekMenuOpen, speedMenuOpen, wifiMenuOpen]);
+
+  useEffect(() => {
+    if (!wifiMenuOpen) return;
+    setWifiError(null);
+    void fetchRemoteInfo()
+      .then((info) => {
+        setRemoteInfo(info);
+      })
+      .catch((err) => {
+        setRemoteInfo(null);
+        setWifiError(err instanceof Error ? err.message : 'Unable to load Wi-Fi sharing info');
+      });
+  }, [wifiMenuOpen]);
+
+  const handleCopyUrl = async (url: string) => {
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedUrl(url);
+      window.setTimeout(() => setCopiedUrl((prev) => (prev === url ? null : prev)), 1800);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
+  const handlePickSharedFolder = async () => {
+    setPickingShareFolder(true);
+    setWifiError(null);
+    try {
+      const next = await pickRemoteFolderNative();
+      if (!next.cancelled) {
+        setRemoteInfo(next);
+      }
+    } catch (err) {
+      setWifiError(err instanceof Error ? err.message : 'Failed to pick shared folder');
+    } finally {
+      setPickingShareFolder(false);
+    }
+  };
   return (
     <header className="sticky top-0 z-20 border-b border-base-800 bg-base-950/95 backdrop-blur">
       <div className="mx-auto flex max-w-7xl flex-col gap-2 px-4 py-2">
@@ -89,13 +144,21 @@ export const Header = forwardRef<HTMLInputElement, HeaderProps>(function Header(
             <button
               type="button"
               onClick={onChooseFolder}
-              title={folderName ? `Change folder (${folderName})` : 'Choose Folder'}
+              title={
+                mode === 'remote'
+                  ? 'Refresh shared library from MacBook'
+                  : folderName
+                    ? `Change folder (${folderName})`
+                    : 'Choose Folder'
+              }
               className="flex max-w-[180px] items-center gap-1.5 rounded-full border border-base-700 bg-base-800 px-2.5 py-1 text-xs text-neutral-300 transition hover:border-neutral-100/60 hover:bg-base-700 hover:text-white sm:max-w-[220px]"
             >
               <span aria-hidden="true" className="shrink-0">
-                📁
+                {mode === 'remote' ? '↻' : '📁'}
               </span>
-              <span className="truncate">{folderName ?? 'Choose Folder'}</span>
+              <span className="truncate">
+                {folderName ?? (mode === 'remote' ? 'Refresh Library' : 'Choose Folder')}
+              </span>
             </button>
           </div>
 
@@ -107,6 +170,7 @@ export const Header = forwardRef<HTMLInputElement, HeaderProps>(function Header(
                 type="button"
                 onClick={() => {
                   setSpeedMenuOpen(false);
+                  setWifiMenuOpen(false);
                   setSeekMenuOpen((prev) => !prev);
                 }}
                 aria-haspopup="dialog"
@@ -137,6 +201,7 @@ export const Header = forwardRef<HTMLInputElement, HeaderProps>(function Header(
                 type="button"
                 onClick={() => {
                   setSeekMenuOpen(false);
+                  setWifiMenuOpen(false);
                   setSpeedMenuOpen((prev) => !prev);
                 }}
                 aria-haspopup="dialog"
@@ -164,11 +229,98 @@ export const Header = forwardRef<HTMLInputElement, HeaderProps>(function Header(
               )}
             </div>
 
+            {mode === 'local' && (
+              <div ref={wifiContainerRef} className="relative">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSeekMenuOpen(false);
+                    setSpeedMenuOpen(false);
+                    setWifiMenuOpen((prev) => !prev);
+                  }}
+                  aria-haspopup="dialog"
+                  aria-expanded={wifiMenuOpen}
+                  title="Open QuikPlay on iPhone / other devices on the same Wi-Fi"
+                  className={`flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs transition ${
+                    wifiMenuOpen
+                      ? 'border-neutral-100 bg-white/15 text-white'
+                      : 'border-base-700 bg-base-800 text-neutral-300 hover:border-base-600 hover:text-white'
+                  }`}
+                >
+                  <span aria-hidden="true">📶</span>
+                  <span>Wi-Fi</span>
+                </button>
+
+                {wifiMenuOpen && (
+                  <div
+                    role="dialog"
+                    aria-label="Wi-Fi Sharing"
+                    className="absolute right-0 top-full z-30 mt-2 w-80 rounded-card border border-base-700 bg-base-900 p-3.5 text-xs shadow-card"
+                  >
+                    <p className="font-medium text-neutral-100">Watch on iPhone (Same Wi-Fi)</p>
+                    <p className="mt-1 text-[11px] text-neutral-400">
+                      Open one of these URLs in Safari on your iPhone. Progress &amp; subtitles sync
+                      automatically with this MacBook.
+                    </p>
+
+                    <div className="mt-2.5 flex flex-col gap-1.5">
+                      {remoteInfo?.urls && remoteInfo.urls.length > 0 ? (
+                        remoteInfo.urls.map((url) => (
+                          <div
+                            key={url}
+                            className="flex items-center justify-between gap-2 rounded-lg border border-base-700 bg-base-950 px-2.5 py-1.5"
+                          >
+                            <span className="truncate font-mono text-[11px] text-neutral-200">
+                              {url}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void handleCopyUrl(url);
+                              }}
+                              className="shrink-0 rounded bg-base-800 px-2 py-0.5 text-[10px] font-medium text-neutral-200 transition hover:bg-base-700"
+                            >
+                              {copiedUrl === url ? 'Copied' : 'Copy'}
+                            </button>
+                          </div>
+                        ))
+                      ) : wifiError ? (
+                        <p className="text-[11px] text-amber-400">Unable to detect LAN URLs.</p>
+                      ) : (
+                        <p className="text-[11px] text-neutral-500">Detecting LAN addresses…</p>
+                      )}
+                    </div>
+
+                    <div className="mt-3 border-t border-base-800 pt-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] text-neutral-400">Shared folder</span>
+                        <button
+                          type="button"
+                          disabled={pickingShareFolder}
+                          onClick={() => {
+                            void handlePickSharedFolder();
+                          }}
+                          className="rounded-full border border-base-600 px-2.5 py-1 text-[11px] font-medium text-neutral-200 transition hover:bg-base-800 disabled:opacity-50"
+                        >
+                          {pickingShareFolder ? 'Picking…' : 'Set Folder'}
+                        </button>
+                      </div>
+                      <p className="mt-1 truncate font-mono text-[11px] text-neutral-300">
+                        {remoteInfo?.mediaRoot ?? 'Auto-detects when you open a folder'}
+                      </p>
+                      {wifiError && <p className="mt-1 text-[11px] text-red-400">{wifiError}</p>}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
             <button
               type="button"
               onClick={() => {
                 setSeekMenuOpen(false);
                 setSpeedMenuOpen(false);
+                setWifiMenuOpen(false);
                 onNavigatePage(currentPage === 'shortcuts' ? 'library' : 'shortcuts');
               }}
               aria-current={currentPage === 'shortcuts' ? 'page' : undefined}

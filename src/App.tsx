@@ -181,6 +181,7 @@ export default function App() {
 
   const library = useVideoLibrary({
     directoryHandle: folder.directoryHandle,
+    remoteLibrary: folder.remoteLibrary,
   });
 
   const handleGlobalPlaybackRateChange = useCallback((rate: number) => {
@@ -400,7 +401,7 @@ export default function App() {
   // Reset per-video speed override whenever switching to another video, folder, or closing playback.
   useEffect(() => {
     setVideoPlaybackRateOverride(null);
-  }, [activeVideo?.relativePath, activeVideo?.id, folder.directoryHandle]);
+  }, [activeVideo?.relativePath, activeVideo?.id, folder.directoryHandle, folder.remoteLibrary]);
 
   const handleSelectVideo = useCallback(
     (video: LibraryVideo) => {
@@ -661,12 +662,16 @@ export default function App() {
   ]);
 
   const showFolderPicker =
-    folder.status === 'none' || folder.status === 'needs-permission' || !folder.supported;
+    folder.status === 'none' ||
+    folder.status === 'needs-permission' ||
+    folder.status === 'remote-unconfigured' ||
+    (!folder.supported && folder.status !== 'ready');
 
   return (
     <div className="min-h-screen bg-base-950">
       <Header
         ref={searchInputRef}
+        mode={folder.mode}
         folderName={folder.folderName}
         onChooseFolder={handleChooseFolder}
         search={library.search}
@@ -712,9 +717,18 @@ export default function App() {
           {showFolderPicker ? (
             <FolderPicker
               supported={folder.supported}
-              status={folder.status === 'needs-permission' ? 'needs-permission' : 'none'}
+              status={
+                folder.status === 'needs-permission'
+                  ? 'needs-permission'
+                  : folder.status === 'remote-unconfigured'
+                    ? 'remote-unconfigured'
+                    : 'none'
+              }
+              remoteError={folder.remoteError}
               onChoose={folder.chooseFolder}
               onReAuthorize={folder.reAuthorize}
+              onConfigureRemote={folder.configureRemoteFolder}
+              onRefreshRemote={folder.refreshRemoteLibrary}
             />
           ) : (
             <>
@@ -835,7 +849,7 @@ export default function App() {
         onCancel={() => setPendingSubtitleAction(null)}
       />
 
-      {!showFolderPicker && currentPage === 'library' && (
+      {!showFolderPicker && currentPage === 'library' && folder.mode === 'local' && (
         <CaptionQueuePanel
           isOpen={queuePanelOpen}
           onOpenChange={setQueuePanelOpen}

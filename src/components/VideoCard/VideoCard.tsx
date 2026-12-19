@@ -77,6 +77,7 @@ export function VideoCard({
   const preview = useVideoPreview({
     videoId: video.id,
     handle: video.handle,
+    streamUrl: video.streamUrl,
     duration: video.duration,
   });
 
@@ -401,7 +402,8 @@ export function VideoCard({
                 <span>{watchedFull ? 'Unmark watched' : 'Mark as watched'}</span>
               </button>
 
-              {isPreloadingCaptions ? (
+              {video.handle &&
+                (isPreloadingCaptions ? (
                 <button
                   type="button"
                   role="menuitem"
@@ -497,7 +499,7 @@ export function VideoCard({
                     );
                   })()}
                 </>
-              )}
+              ))}
 
               {captionSummary && captionSummary.tracks.length > 0 && (
                 <div className="my-1 border-t border-base-800 px-2 pt-1.5">
@@ -600,20 +602,24 @@ export function VideoCard({
                 </button>
               )}
 
-              <div className="my-1 border-t border-base-800" />
+              {video.handle && (
+                <>
+                  <div className="my-1 border-t border-base-800" />
 
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setMenuOpen(false);
-                  onRequestDelete(video);
-                }}
-                className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-red-400 transition hover:bg-red-500/10 hover:text-red-300"
-              >
-                <span aria-hidden="true">🗑</span>
-                <span>Delete video</span>
-              </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onRequestDelete(video);
+                    }}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-red-400 transition hover:bg-red-500/10 hover:text-red-300"
+                  >
+                    <span aria-hidden="true">🗑</span>
+                    <span>Delete video</span>
+                  </button>
+                </>
+              )}
             </div>
           )}
         </div>

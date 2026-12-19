@@ -1,13 +1,43 @@
+import { useState, type FormEvent } from 'react';
 import { Logo } from '../Logo/Logo';
 
 interface FolderPickerProps {
   supported: boolean;
-  status: 'none' | 'needs-permission';
+  status: 'none' | 'needs-permission' | 'remote-unconfigured';
+  remoteError?: string | null;
   onChoose: () => void;
   onReAuthorize: () => void;
+  onConfigureRemote?: (mediaRoot: string) => Promise<void>;
+  onRefreshRemote?: () => Promise<void>;
 }
 
-export function FolderPicker({ supported, status, onChoose, onReAuthorize }: FolderPickerProps) {
+export function FolderPicker({
+  supported,
+  status,
+  remoteError,
+  onChoose,
+  onReAuthorize,
+  onConfigureRemote,
+  onRefreshRemote,
+}: FolderPickerProps) {
+  const [pathInput, setPathInput] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const handleRemoteSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!onConfigureRemote || !pathInput.trim()) return;
+    setSubmitting(true);
+    setFormError(null);
+    try {
+      await onConfigureRemote(pathInput.trim());
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Failed to set folder path');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   return (
     <div className="flex min-h-[60vh] flex-col items-center justify-center gap-4 rounded-card border border-base-700 bg-base-900 px-8 py-16 text-center animate-fadeIn">
       <div className="flex h-16 w-16 items-center justify-center rounded-full bg-base-800 text-neutral-100">
@@ -16,11 +46,55 @@ export function FolderPicker({ supported, status, onChoose, onReAuthorize }: Fol
 
       <h2 className="text-xl font-semibold text-neutral-100">QuikPlay</h2>
 
-      {!supported && (
-        <p className="max-w-sm text-sm text-red-400">
-          Your browser doesn't support the File System Access API. Please use a recent version of
-          Chrome or Edge on desktop.
-        </p>
+      {!supported && status === 'remote-unconfigured' && (
+        <div className="flex w-full max-w-md flex-col items-center gap-3">
+          <p className="text-sm text-neutral-300">
+            Connected to QuikPlay on your MacBook, but no shared video folder is configured yet.
+          </p>
+          <p className="text-xs text-neutral-500">
+            Open your video folder in QuikPlay on the MacBook (or click Wi-Fi Share there), or
+            enter the MacBook folder path below.
+          </p>
+
+          {(remoteError || formError) && (
+            <p className="text-xs text-red-400">{formError ?? remoteError}</p>
+          )}
+
+          {onConfigureRemote && (
+            <form onSubmit={handleRemoteSubmit} className="mt-1 flex w-full gap-2">
+              <input
+                type="text"
+                value={pathInput}
+                onChange={(e) => setPathInput(e.target.value)}
+                placeholder="/Users/yourname/Movies"
+                className="min-w-0 flex-1 rounded-full border border-base-700 bg-base-950 px-4 py-2 text-xs text-neutral-100 placeholder-neutral-600 focus:border-neutral-400 focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={submitting || !pathInput.trim()}
+                className="shrink-0 rounded-full bg-neutral-100 px-4 py-2 text-xs font-medium text-neutral-900 transition hover:bg-neutral-200 disabled:opacity-50"
+              >
+                {submitting ? 'Saving…' : 'Set Folder'}
+              </button>
+            </form>
+          )}
+
+          {onRefreshRemote && (
+            <button
+              type="button"
+              onClick={() => {
+                void onRefreshRemote();
+              }}
+              className="mt-1 rounded-full border border-base-600 px-5 py-2 text-xs font-medium text-neutral-300 transition hover:bg-base-800"
+            >
+              Retry Connection
+            </button>
+          )}
+        </div>
+      )}
+
+      {!supported && status !== 'remote-unconfigured' && (
+        <p className="max-w-sm text-sm text-neutral-400">Connecting to QuikPlay library…</p>
       )}
 
       {supported && status === 'none' && (
