@@ -19,11 +19,12 @@ export interface VideoQueueEntry {
   progressPct: number;
 }
 
+const TOUCH_PREVIEW_DELAY_MS = 180;
+const TOUCH_SCROLL_CANCEL_PX = 10;
+
 interface VideoCardProps {
   video: LibraryVideo;
   isActive: boolean;
-  isAutoPreviewing?: boolean;
-  onManualPreviewStart?: () => void;
   captionSummary?: VideoCaptionSummary;
   queueEntry?: VideoQueueEntry;
   defaultQuality?: CaptionGenerationConfig;
@@ -57,8 +58,6 @@ interface VideoCardProps {
 export function VideoCard({
   video,
   isActive,
-  isAutoPreviewing = false,
-  onManualPreviewStart,
   captionSummary,
   queueEntry,
   defaultQuality,
@@ -81,18 +80,6 @@ export function VideoCard({
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
   const suppressNextClickRef = useRef(false);
   const lastTouchAtRef = useRef(0);
-  const wasAutoPreviewingRef = useRef(false);
-
-  useEffect(() => {
-    if (isAutoPreviewing) {
-      wasAutoPreviewingRef.current = true;
-      preview.startPreview(true);
-    } else if (wasAutoPreviewingRef.current) {
-      wasAutoPreviewingRef.current = false;
-      preview.stopPreview();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isAutoPreviewing]);
 
   useEffect(() => {
     return () => {
@@ -145,27 +132,24 @@ export function VideoCard({
   const handleCardTouchStart = (e: TouchEvent<HTMLButtonElement>) => {
     if (e.touches.length !== 1) return;
     lastTouchAtRef.current = Date.now();
+    suppressNextClickRef.current = false;
     const touch = e.touches[0];
     touchStartRef.current = { x: touch.clientX, y: touch.clientY };
     clearLongPress();
     longPressTimerRef.current = window.setTimeout(() => {
       longPressTimerRef.current = null;
       suppressNextClickRef.current = true;
-      wasAutoPreviewingRef.current = false;
-      if (preview.isReady || preview.isLoading) {
-        preview.stopPreview();
-      } else {
-        onManualPreviewStart?.();
+      if (!preview.isReady && !preview.isLoading) {
         preview.startPreview(true);
       }
-    }, 350);
+    }, TOUCH_PREVIEW_DELAY_MS);
   };
 
   const handleCardTouchMove = (e: TouchEvent<HTMLButtonElement>) => {
     const start = touchStartRef.current;
     if (!start || e.touches.length !== 1) return;
     const touch = e.touches[0];
-    if (Math.hypot(touch.clientX - start.x, touch.clientY - start.y) > 10) {
+    if (Math.hypot(touch.clientX - start.x, touch.clientY - start.y) > TOUCH_SCROLL_CANCEL_PX) {
       clearLongPress();
     }
   };
