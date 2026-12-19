@@ -672,9 +672,9 @@ function scanRemoteMediaRoot(mediaRoot, db) {
 function attachRemoteMediaMiddleware(middlewares) {
     var _this = this;
     middlewares.use(function (req, res, next) {
-        var _a, _b;
+        var _a, _b, _c, _d, _e;
         var rawUrl = (_a = req.url) !== null && _a !== void 0 ? _a : '';
-        var _c = rawUrl.split('?'), urlPath = _c[0], _d = _c[1], queryString = _d === void 0 ? '' : _d;
+        var _f = rawUrl.split('?'), urlPath = _f[0], _g = _f[1], queryString = _g === void 0 ? '' : _g;
         if (!urlPath.startsWith('/__quikplay_remote/')) {
             next();
             return;
@@ -1037,6 +1037,88 @@ function attachRemoteMediaMiddleware(middlewares) {
                     res.statusCode = 404;
                     res.end('File not found');
                 }
+            });
+            return;
+        }
+        if ((req.method === 'GET' || req.method === 'HEAD') && endpoint === '/subtitles.vtt') {
+            var params = new URLSearchParams(queryString);
+            var videoId_1 = (_c = params.get('videoId')) !== null && _c !== void 0 ? _c : '';
+            var trackId_1 = (_d = params.get('trackId')) !== null && _d !== void 0 ? _d : '';
+            var modeParam = (_e = params.get('mode')) !== null && _e !== void 0 ? _e : 'vi';
+            var mode_1 = modeParam === 'en' || modeParam === 'bilingual' ? modeParam : 'vi';
+            var formatVttTime_1 = function (seconds) {
+                var totalMs = Math.max(0, Math.round(seconds * 1000));
+                var hrs = Math.floor(totalMs / 3600000);
+                var mins = Math.floor((totalMs % 3600000) / 60000);
+                var secs = Math.floor((totalMs % 60000) / 1000);
+                var ms = totalMs % 1000;
+                var pad = function (n, len) {
+                    if (len === void 0) { len = 2; }
+                    return String(n).padStart(len, '0');
+                };
+                return "".concat(pad(hrs), ":").concat(pad(mins), ":").concat(pad(secs), ".").concat(pad(ms, 3));
+            };
+            var sanitizeCueLine_1 = function (text) {
+                return text
+                    .replace(/\r\n?/g, '\n')
+                    .replace(/\n{2,}/g, '\n')
+                    .replace(/-->/g, '→')
+                    .replace(/&/g, '&amp;')
+                    .replace(/</g, '&lt;')
+                    .trim();
+            };
+            void runSerialized(function () { return readSharedDb(); })
+                .then(function (db) {
+                var _a, _b, _c, _d, _e, _f, _g;
+                var record = videoId_1 ? (_a = db.captions) === null || _a === void 0 ? void 0 : _a[videoId_1] : undefined;
+                var cues = [];
+                if (record && typeof record === 'object') {
+                    var tracks = record.tracks;
+                    var activeId = typeof record.activeTrackId === 'string' ? record.activeTrackId : '';
+                    if (tracks && typeof tracks === 'object') {
+                        var picked = (_g = (_d = (trackId_1 && ((_c = (_b = tracks[trackId_1]) === null || _b === void 0 ? void 0 : _b.cues) === null || _c === void 0 ? void 0 : _c.length) ? tracks[trackId_1] : undefined)) !== null && _d !== void 0 ? _d : (activeId && ((_f = (_e = tracks[activeId]) === null || _e === void 0 ? void 0 : _e.cues) === null || _f === void 0 ? void 0 : _f.length) ? tracks[activeId] : undefined)) !== null && _g !== void 0 ? _g : Object.values(tracks).find(function (t) { return Array.isArray(t === null || t === void 0 ? void 0 : t.cues) && t.cues.length > 0; });
+                        if (picked === null || picked === void 0 ? void 0 : picked.cues)
+                            cues = picked.cues;
+                    }
+                    if (cues.length === 0 && Array.isArray(record.cues)) {
+                        cues = record.cues;
+                    }
+                }
+                var bodyLines = ['WEBVTT', ''];
+                for (var _i = 0, cues_1 = cues; _i < cues_1.length; _i++) {
+                    var cue = cues_1[_i];
+                    if (typeof cue.start !== 'number' || typeof cue.end !== 'number')
+                        continue;
+                    var start = Math.max(0, cue.start);
+                    var end = Math.max(start + 0.05, cue.end);
+                    var en = typeof cue.en === 'string' ? sanitizeCueLine_1(cue.en) : '';
+                    var vi = typeof cue.vi === 'string' ? sanitizeCueLine_1(cue.vi) : '';
+                    var primary = vi || en;
+                    var text = mode_1 === 'bilingual'
+                        ? en && primary && en !== primary
+                            ? "".concat(en, "\n").concat(primary)
+                            : primary || en
+                        : mode_1 === 'en'
+                            ? en || primary
+                            : primary;
+                    if (!text)
+                        continue;
+                    bodyLines.push("".concat(formatVttTime_1(start), " --> ").concat(formatVttTime_1(end)), text, '');
+                }
+                var vtt = "".concat(bodyLines.join('\n'), "\n");
+                res.statusCode = 200;
+                res.setHeader('Content-Type', 'text/vtt; charset=utf-8');
+                res.setHeader('Cache-Control', 'no-store');
+                if (req.method === 'HEAD') {
+                    res.end();
+                }
+                else {
+                    res.end(vtt);
+                }
+            })
+                .catch(function () {
+                res.statusCode = 500;
+                res.end('WEBVTT\n\n');
             });
             return;
         }

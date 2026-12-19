@@ -801,6 +801,92 @@ function attachRemoteMediaMiddleware(
       return;
     }
 
+    if ((req.method === 'GET' || req.method === 'HEAD') && endpoint === '/subtitles.vtt') {
+      const params = new URLSearchParams(queryString);
+      const videoId = params.get('videoId') ?? '';
+      const trackId = params.get('trackId') ?? '';
+      const modeParam = params.get('mode') ?? 'vi';
+      const mode = modeParam === 'en' || modeParam === 'bilingual' ? modeParam : 'vi';
+
+      const formatVttTime = (seconds: number): string => {
+        const totalMs = Math.max(0, Math.round(seconds * 1000));
+        const hrs = Math.floor(totalMs / 3_600_000);
+        const mins = Math.floor((totalMs % 3_600_000) / 60_000);
+        const secs = Math.floor((totalMs % 60_000) / 1000);
+        const ms = totalMs % 1000;
+        const pad = (n: number, len = 2) => String(n).padStart(len, '0');
+        return `${pad(hrs)}:${pad(mins)}:${pad(secs)}.${pad(ms, 3)}`;
+      };
+
+      const sanitizeCueLine = (text: string): string =>
+        text
+          .replace(/\r\n?/g, '\n')
+          .replace(/\n{2,}/g, '\n')
+          .replace(/-->/g, '→')
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .trim();
+
+      void runSerialized(() => readSharedDb())
+        .then((db) => {
+          const record = videoId ? db.captions?.[videoId] : undefined;
+          let cues: Array<{ start?: number; end?: number; en?: string; vi?: string }> = [];
+
+          if (record && typeof record === 'object') {
+            const tracks = record.tracks as
+              | Record<string, { cues?: Array<{ start?: number; end?: number; en?: string; vi?: string }> }>
+              | undefined;
+            const activeId = typeof record.activeTrackId === 'string' ? record.activeTrackId : '';
+
+            if (tracks && typeof tracks === 'object') {
+              const picked =
+                (trackId && tracks[trackId]?.cues?.length ? tracks[trackId] : undefined) ??
+                (activeId && tracks[activeId]?.cues?.length ? tracks[activeId] : undefined) ??
+                Object.values(tracks).find((t) => Array.isArray(t?.cues) && t.cues.length > 0);
+              if (picked?.cues) cues = picked.cues;
+            }
+            if (cues.length === 0 && Array.isArray(record.cues)) {
+              cues = record.cues as Array<{ start?: number; end?: number; en?: string; vi?: string }>;
+            }
+          }
+
+          const bodyLines = ['WEBVTT', ''];
+          for (const cue of cues) {
+            if (typeof cue.start !== 'number' || typeof cue.end !== 'number') continue;
+            const start = Math.max(0, cue.start);
+            const end = Math.max(start + 0.05, cue.end);
+            const en = typeof cue.en === 'string' ? sanitizeCueLine(cue.en) : '';
+            const vi = typeof cue.vi === 'string' ? sanitizeCueLine(cue.vi) : '';
+            const primary = vi || en;
+            const text =
+              mode === 'bilingual'
+                ? en && primary && en !== primary
+                  ? `${en}\n${primary}`
+                  : primary || en
+                : mode === 'en'
+                  ? en || primary
+                  : primary;
+            if (!text) continue;
+            bodyLines.push(`${formatVttTime(start)} --> ${formatVttTime(end)}`, text, '');
+          }
+
+          const vtt = `${bodyLines.join('\n')}\n`;
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'text/vtt; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-store');
+          if (req.method === 'HEAD') {
+            res.end();
+          } else {
+            res.end(vtt);
+          }
+        })
+        .catch(() => {
+          res.statusCode = 500;
+          res.end('WEBVTT\n\n');
+        });
+      return;
+    }
+
     sendJson(res, 404, { error: 'Unknown remote endpoint' });
   });
 }
