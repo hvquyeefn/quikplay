@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MouseEvent } from 'react';
+import { useEffect, useRef, useState, type MouseEvent, type TouchEvent } from 'react';
 import { useVideoPreview } from '../../hooks/useVideoPreview';
 import {
   CAPTION_QUALITY_PROFILES,
@@ -73,6 +73,18 @@ export function VideoCard({
   const preloadingPct = queueEntry?.progressPct ?? 0;
   const [menuOpen, setMenuOpen] = useState(false);
   const menuContainerRef = useRef<HTMLDivElement>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const suppressNextClickRef = useRef(false);
+  const lastTouchAtRef = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      if (longPressTimerRef.current !== null) {
+        window.clearTimeout(longPressTimerRef.current);
+      }
+    };
+  }, []);
 
   const preview = useVideoPreview({
     videoId: video.id,
@@ -98,9 +110,86 @@ export function VideoCard({
       : 0;
 
   const handleClick = () => {
+    if (suppressNextClickRef.current) {
+      suppressNextClickRef.current = false;
+      return;
+    }
     setMenuOpen(false);
     preview.stopPreview();
     onSelect(video);
+  };
+
+  const clearLongPress = () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+  };
+
+  const handleCardTouchStart = (e: TouchEvent<HTMLButtonElement>) => {
+    if (e.touches.length !== 1) return;
+    lastTouchAtRef.current = Date.now();
+    const touch = e.touches[0];
+    touchStartRef.current = { x: touch.clientX, y: touch.clientY };
+    clearLongPress();
+    longPressTimerRef.current = window.setTimeout(() => {
+      longPressTimerRef.current = null;
+      suppressNextClickRef.current = true;
+      if (preview.isReady || preview.isLoading) {
+        preview.stopPreview();
+      } else {
+        preview.startPreview(true);
+      }
+    }, 350);
+  };
+
+  const handleCardTouchMove = (e: TouchEvent<HTMLButtonElement>) => {
+    const start = touchStartRef.current;
+    if (!start || e.touches.length !== 1) return;
+    const touch = e.touches[0];
+    if (Math.hypot(touch.clientX - start.x, touch.clientY - start.y) > 10) {
+      clearLongPress();
+    }
+  };
+
+  const handleCardTouchEnd = () => {
+    lastTouchAtRef.current = Date.now();
+    touchStartRef.current = null;
+    clearLongPress();
+  };
+
+  const handleMouseEnter = () => {
+    if (Date.now() - lastTouchAtRef.current < 800) return;
+    preview.handlers.onMouseEnter();
+  };
+
+  const handleMouseLeave = () => {
+    if (Date.now() - lastTouchAtRef.current < 800) return;
+    preview.handlers.onMouseLeave();
+  };
+
+  const handleTouchScrub = (e: TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length !== 1) return;
+    e.stopPropagation();
+    lastTouchAtRef.current = Date.now();
+    const touch = e.touches[0];
+    preview.handlers.onScrubMove(touch.clientX, e.currentTarget.getBoundingClientRect());
+  };
+
+  const handleTouchScrubEnd = (e: TouchEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    lastTouchAtRef.current = Date.now();
+    preview.handlers.onScrubLeave();
+  };
+
+  const handleToggleMobilePreview = (e: MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    lastTouchAtRef.current = Date.now();
+    if (preview.isReady || preview.isLoading) {
+      preview.stopPreview();
+    } else {
+      preview.startPreview(true);
+    }
   };
 
   useEffect(() => {
@@ -143,14 +232,24 @@ export function VideoCard({
         isActive ? 'bg-white/15 ring-1 ring-neutral-100' : 'hover:bg-base-800'
       }`}
     >
-      <button
-        type="button"
-        onClick={handleClick}
-        onMouseEnter={preview.handlers.onMouseEnter}
-        onMouseLeave={preview.handlers.onMouseLeave}
-        aria-label={`Play ${video.name}`}
-        className="thumb-hover relative aspect-video w-full overflow-hidden rounded-card bg-base-800 text-left"
-      >
+      <div className="relative">
+        <button
+          type="button"
+          onClick={handleClick}
+          onMouseEnter={handleMouseEnter}
+          onMouseLeave={handleMouseLeave}
+          onTouchStart={handleCardTouchStart}
+          onTouchMove={handleCardTouchMove}
+          onTouchEnd={handleCardTouchEnd}
+          onTouchCancel={handleCardTouchEnd}
+          onContextMenu={(e) => {
+            if (Date.now() - lastTouchAtRef.current < 1000) {
+              e.preventDefault();
+            }
+          }}
+          aria-label={`Play ${video.name}`}
+          className="thumb-hover relative block aspect-video w-full select-none overflow-hidden rounded-card bg-base-800 text-left"
+        >
         {video.thumbnailUrl ? (
           <img
             src={video.thumbnailUrl}
@@ -263,7 +362,11 @@ export function VideoCard({
           <div
             onMouseMove={handleScrubMove}
             onMouseLeave={preview.handlers.onScrubLeave}
-            className="absolute inset-x-0 bottom-0 flex h-7 cursor-ew-resize items-end"
+            onTouchStart={handleTouchScrub}
+            onTouchMove={handleTouchScrub}
+            onTouchEnd={handleTouchScrubEnd}
+            onTouchCancel={handleTouchScrubEnd}
+            className="absolute inset-x-0 bottom-0 flex h-8 cursor-ew-resize touch-none items-end sm:h-7"
             title="Move cursor along timeline to scrub preview"
           >
             <div
@@ -305,7 +408,40 @@ export function VideoCard({
             </div>
           )
         )}
-      </button>
+        </button>
+
+        {/* Mobile touch-only button to start/stop video preview without opening the player */}
+        {preview.isReady || preview.isLoading ? (
+          <button
+            type="button"
+            onClick={handleToggleMobilePreview}
+            aria-label="Stop preview"
+            className="absolute right-1.5 top-1.5 z-10 h-6 w-16 rounded sm:hidden"
+          />
+        ) : (
+          <button
+            type="button"
+            onClick={handleToggleMobilePreview}
+            aria-label="Preview video"
+            className="absolute right-1.5 top-1.5 z-10 flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-white backdrop-blur-sm transition active:scale-95 sm:hidden"
+          >
+            <svg
+              className="h-3.5 w-3.5"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              aria-hidden="true"
+            >
+              <path
+                d="M1.75 8s2.25-4 6.25-4 6.25 4 6.25 4-2.25 4-6.25 4-6.25-4-6.25-4Z"
+                strokeLinejoin="round"
+              />
+              <circle cx="8" cy="8" r="1.75" />
+            </svg>
+          </button>
+        )}
+      </div>
 
       <div className="flex items-start justify-between gap-1 px-0.5">
         <button

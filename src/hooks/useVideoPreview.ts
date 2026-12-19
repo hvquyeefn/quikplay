@@ -7,6 +7,8 @@ const MIN_SEGMENTED_DURATION = 12;
 const PREVIEW_PLAYBACK_RATE = 1.25;
 const SCRUB_THROTTLE_MS = 100;
 
+let activePreviewStopper: (() => void) | null = null;
+
 interface UseVideoPreviewOptions {
   videoId: string;
   handle?: FileSystemFileHandle;
@@ -16,6 +18,17 @@ interface UseVideoPreviewOptions {
 
 export function useVideoPreview({ videoId, handle, streamUrl, duration }: UseVideoPreviewOptions) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const attachVideoRef = useCallback((el: HTMLVideoElement | null) => {
+    videoRef.current = el;
+    if (el) {
+      el.muted = true;
+      el.defaultMuted = true;
+      el.playsInline = true;
+      el.setAttribute('muted', '');
+      el.setAttribute('playsinline', '');
+      el.setAttribute('webkit-playsinline', '');
+    }
+  }, []);
   const objectUrlRef = useRef<string | null>(null);
   const hoverTimerRef = useRef<number | null>(null);
   const scrubTimerRef = useRef<number | null>(null);
@@ -46,6 +59,9 @@ export function useVideoPreview({ videoId, handle, streamUrl, duration }: UseVid
   }, [duration]);
 
   const stopPreview = useCallback(() => {
+    if (activePreviewStopper === stopPreview) {
+      activePreviewStopper = null;
+    }
     sessionTokenRef.current += 1;
 
     if (hoverTimerRef.current !== null) {
@@ -110,43 +126,63 @@ export function useVideoPreview({ videoId, handle, streamUrl, duration }: UseVid
     return () => window.clearInterval(timer);
   }, [isReady, isSegmented, isScrubbing]);
 
-  const onMouseEnter = useCallback(() => {
-    if (hoverTimerRef.current !== null) {
-      window.clearTimeout(hoverTimerRef.current);
-    }
+  const startPreview = useCallback(
+    (immediate = false) => {
+      if (hoverTimerRef.current !== null) {
+        window.clearTimeout(hoverTimerRef.current);
+        hoverTimerRef.current = null;
+      }
 
-    setHasError(false);
-    const token = ++sessionTokenRef.current;
+      if (activePreviewStopper && activePreviewStopper !== stopPreview) {
+        activePreviewStopper();
+      }
+      activePreviewStopper = stopPreview;
 
-    hoverTimerRef.current = window.setTimeout(async () => {
-      hoverTimerRef.current = null;
-      if (sessionTokenRef.current !== token) return;
+      setHasError(false);
+      const token = ++sessionTokenRef.current;
 
-      setIsLoading(true);
-      try {
-        if (handle) {
-          const file = await handle.getFile();
-          if (sessionTokenRef.current !== token) return;
+      const load = async () => {
+        if (sessionTokenRef.current !== token) return;
+        setIsLoading(true);
+        try {
+          if (handle) {
+            const file = await handle.getFile();
+            if (sessionTokenRef.current !== token) return;
 
-          if (objectUrlRef.current) {
-            URL.revokeObjectURL(objectUrlRef.current);
+            if (objectUrlRef.current) {
+              URL.revokeObjectURL(objectUrlRef.current);
+            }
+            const url = URL.createObjectURL(file);
+            objectUrlRef.current = url;
+            setPreviewUrl(url);
+          } else if (streamUrl) {
+            setPreviewUrl(streamUrl);
+          } else {
+            setIsLoading(false);
+            setHasError(true);
           }
-          const url = URL.createObjectURL(file);
-          objectUrlRef.current = url;
-          setPreviewUrl(url);
-        } else if (streamUrl) {
-          setPreviewUrl(streamUrl);
-        } else {
+        } catch {
+          if (sessionTokenRef.current !== token) return;
           setIsLoading(false);
           setHasError(true);
         }
-      } catch {
-        if (sessionTokenRef.current !== token) return;
-        setIsLoading(false);
-        setHasError(true);
+      };
+
+      if (immediate) {
+        void load();
+      } else {
+        hoverTimerRef.current = window.setTimeout(() => {
+          hoverTimerRef.current = null;
+          void load();
+        }, HOVER_DELAY_MS);
       }
-    }, HOVER_DELAY_MS);
-  }, [handle, streamUrl]);
+    },
+    [handle, streamUrl, stopPreview],
+  );
+
+  const onMouseEnter = useCallback(() => {
+    startPreview(false);
+  }, [startPreview]);
 
   const onMouseLeave = useCallback(() => {
     stopPreview();
@@ -318,7 +354,7 @@ export function useVideoPreview({ videoId, handle, streamUrl, duration }: UseVid
   }, []);
 
   return {
-    videoRef,
+    videoRef: attachVideoRef,
     previewUrl,
     isLoading,
     isReady,
@@ -330,6 +366,7 @@ export function useVideoPreview({ videoId, handle, streamUrl, duration }: UseVid
     segmentRatios: SEGMENT_RATIOS,
     isScrubbing,
     scrubRatio,
+    startPreview,
     stopPreview,
     handlers: {
       onMouseEnter,
