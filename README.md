@@ -8,7 +8,8 @@ via the File System Access API.
 
 ## Requirements
 
-- **Chrome or Edge on desktop** (the File System Access API isn't supported on Firefox/Safari).
+- **Chrome or Edge on desktop** for direct local folder access via the File System Access API.
+- **iPhone / iPad / other devices on the same Wi-Fi**: Supported via built-in LAN streaming mode (reads the shared folder and `.quikplay-db.json` from the host MacBook).
 - Node.js 18+.
 
 ## Setup
@@ -30,6 +31,12 @@ For a production build and local preview (also served on port `6969`):
 npm run build
 npm run preview
 ```
+
+### Watch on iPhone (Same Wi-Fi)
+
+1. Start `npm run dev` or `npm run preview` on your MacBook (the server listens on all LAN interfaces on port `6969`).
+2. Click **Wi-Fi** in the QuikPlay header on your MacBook to view the LAN URLs (e.g. `http://192.168.x.x:6969` or `http://<macbook-name>.local:6969`) and confirm the shared folder.
+3. Open that URL in Safari on your iPhone (connected to the same Wi-Fi). Videos stream over HTTP with byte-range seeking, and watch progress, saved subtitles, and settings sync with `.quikplay-db.json` on your MacBook.
 
 ## Features & Usage
 
