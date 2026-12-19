@@ -171,6 +171,35 @@ export function useVideoPlayer(options: UseVideoPlayerOptions = {}) {
   }, []);
 
   useEffect(() => {
+    if (isFullscreen) {
+      const orientation = screen?.orientation as
+        | (ScreenOrientation & { lock?: (o: string) => Promise<void> })
+        | undefined;
+      if (orientation?.lock && isDomFullscreen) {
+        const target =
+          videoAspectRatio > 1.02
+            ? 'landscape'
+            : videoAspectRatio < 0.98
+              ? 'portrait'
+              : null;
+        if (target) {
+          orientation.lock(target).catch(() => {});
+        }
+      }
+      return;
+    }
+
+    const orientation = screen?.orientation as
+      | (ScreenOrientation & { unlock?: () => void })
+      | undefined;
+    try {
+      orientation?.unlock?.();
+    } catch {
+      // ignore unsupported orientation unlock
+    }
+  }, [isFullscreen, isDomFullscreen, videoAspectRatio]);
+
+  useEffect(() => {
     if (!isWebFullscreen) return;
     const prevHtmlOverflow = document.documentElement.style.overflow;
     const prevBodyOverflow = document.body.style.overflow;

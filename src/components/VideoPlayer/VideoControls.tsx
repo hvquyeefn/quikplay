@@ -26,6 +26,7 @@ interface VideoControlsProps {
   duration: number;
   playbackRate: number;
   isFullscreen: boolean;
+  rotationDeg?: 0 | 90 | -90;
   isPipSupported: boolean;
   isPipActive: boolean;
   sizePreset: PlayerSizePreset;
@@ -69,6 +70,7 @@ export function VideoControls({
   duration,
   playbackRate,
   isFullscreen,
+  rotationDeg = 0,
   isPipSupported,
   isPipActive,
   sizePreset,
@@ -238,33 +240,36 @@ export function VideoControls({
     }
   }, [drawPreviewFrame]);
 
-  const computeSeekFromClientX = useCallback(
-    (clientX: number) => {
+  const computeSeekFromPointer = useCallback(
+    (clientX: number, clientY: number) => {
       const track = trackRef.current;
       if (!track || duration <= 0) return null;
       const rect = track.getBoundingClientRect();
-      if (rect.width <= 0) return null;
+      const span = rotationDeg !== 0 ? rect.height : rect.width;
+      if (span <= 0) return null;
 
-      const rawX = clientX - rect.left;
-      const ratio = Math.min(1, Math.max(0, rawX / rect.width));
+      const rawX =
+        rotationDeg === 90
+          ? clientY - rect.top
+          : rotationDeg === -90
+            ? rect.bottom - clientY
+            : clientX - rect.left;
+      const ratio = Math.min(1, Math.max(0, rawX / span));
       const time = ratio * duration;
 
       const half = PREVIEW_WIDTH / 2;
-      const centerPx = Math.min(
-        Math.max(rawX, half),
-        Math.max(half, rect.width - half),
-      );
+      const centerPx = Math.min(Math.max(rawX, half), Math.max(half, span - half));
 
       return { time, ratio, centerPx };
     },
-    [duration],
+    [duration, rotationDeg],
   );
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 || duration <= 0) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     isDraggingRef.current = true;
-    const computed = computeSeekFromClientX(e.clientX);
+    const computed = computeSeekFromPointer(e.clientX, e.clientY);
     if (computed) {
       setHoverState(computed);
       onSeek(computed.time);
@@ -273,7 +278,7 @@ export function VideoControls({
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    const computed = computeSeekFromClientX(e.clientX);
+    const computed = computeSeekFromPointer(e.clientX, e.clientY);
     if (!computed) return;
     setHoverState(computed);
     triggerPreviewSeek(computed.time);

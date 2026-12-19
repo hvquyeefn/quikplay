@@ -12,6 +12,7 @@ interface LiveCaptionOverlayProps {
   activeCue: CaptionCue | null;
   error: string | null;
   isFullscreen: boolean;
+  isRotated?: boolean;
   showFsControls: boolean;
   isPipActive: boolean;
 }
@@ -107,6 +108,7 @@ export function LiveCaptionOverlay({
   activeCue,
   error,
   isFullscreen,
+  isRotated = false,
   showFsControls,
   isPipActive,
 }: LiveCaptionOverlayProps) {
@@ -114,14 +116,15 @@ export function LiveCaptionOverlay({
 
   if (!enabled || (!activeCue && !error)) return null;
 
+  const fsBottomSafePad = isRotated ? '' : 'pb-[env(safe-area-inset-bottom)]';
   const positionClass = isPipActive
     ? 'bottom-2 left-2 right-2'
     : isFullscreen
       ? showFsControls
-        ? 'bottom-20 left-6 right-6 pb-[env(safe-area-inset-bottom)]'
+        ? `bottom-20 left-6 right-6 ${fsBottomSafePad}`
         : isCompactMobile
-          ? 'bottom-4 left-4 right-4 pb-[env(safe-area-inset-bottom)]'
-          : 'bottom-6 left-6 right-6 pb-[env(safe-area-inset-bottom)]'
+          ? `bottom-4 left-4 right-4 ${fsBottomSafePad}`
+          : `bottom-6 left-6 right-6 ${fsBottomSafePad}`
       : isCompactMobile
         ? 'bottom-2 left-2 right-2'
         : 'bottom-3 left-3 right-3';

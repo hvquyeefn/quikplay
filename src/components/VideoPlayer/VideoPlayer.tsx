@@ -102,6 +102,48 @@ export function VideoPlayer({
   const isPlayingRef = useRef(isPlaying);
   isPlayingRef.current = isPlaying;
   const dismissedWhileCoveredRef = useRef(false);
+  const [viewportSize, setViewportSize] = useState<{ width: number; height: number }>(() =>
+    typeof window !== 'undefined'
+      ? { width: window.innerWidth, height: window.innerHeight }
+      : { width: 1280, height: 720 },
+  );
+
+  useEffect(() => {
+    const updateViewport = () => {
+      setViewportSize({ width: window.innerWidth, height: window.innerHeight });
+    };
+    window.addEventListener('resize', updateViewport);
+    window.addEventListener('orientationchange', updateViewport);
+    window.visualViewport?.addEventListener('resize', updateViewport);
+    return () => {
+      window.removeEventListener('resize', updateViewport);
+      window.removeEventListener('orientationchange', updateViewport);
+      window.visualViewport?.removeEventListener('resize', updateViewport);
+    };
+  }, []);
+
+  const isMobileOrTouch = useMemo(() => {
+    if (typeof window === 'undefined') return false;
+    return (
+      /iPhone|iPod|iPad|Android/i.test(navigator.userAgent) ||
+      window.matchMedia('(pointer: coarse)').matches
+    );
+  }, []);
+
+  const webFsRotation: 0 | 90 | -90 = useMemo(() => {
+    if (!isWebFullscreen || !isMobileOrTouch) return 0;
+    const isVideoLandscape = videoAspectRatio > 1.02;
+    const isVideoPortrait = videoAspectRatio < 0.98;
+    const isViewportLandscape = viewportSize.width > viewportSize.height;
+    const isViewportPortrait = viewportSize.height > viewportSize.width;
+    if (isVideoLandscape && isViewportPortrait) return 90;
+    if (isVideoPortrait && isViewportLandscape) return -90;
+    return 0;
+  }, [isWebFullscreen, isMobileOrTouch, videoAspectRatio, viewportSize]);
+
+  const webFsRotationRef = useRef<0 | 90 | -90>(0);
+  webFsRotationRef.current = webFsRotation;
+
   const fsHideTimerRef = useRef<number | null>(null);
   const controlsHoveredRef = useRef(false);
   const suppressNextVideoClickRef = useRef(false);
@@ -601,7 +643,16 @@ export function VideoPlayer({
       }
 
       const rect = e.currentTarget.getBoundingClientRect();
-      const ratio = rect.width > 0 ? (touch.clientX - rect.left) / rect.width : 0.5;
+      const rotation = webFsRotationRef.current;
+      const span = rotation !== 0 ? rect.height : rect.width;
+      const ratio =
+        span > 0
+          ? rotation === 90
+            ? (touch.clientY - rect.top) / span
+            : rotation === -90
+              ? (rect.bottom - touch.clientY) / span
+              : (touch.clientX - rect.left) / span
+          : 0.5;
       const side: 'left' | 'right' | 'center' =
         ratio < 0.35 ? 'left' : ratio > 0.65 ? 'right' : 'center';
 
@@ -731,15 +782,26 @@ export function VideoPlayer({
             style={
               isPipActive
                 ? { width: `${pipWidth}px`, height: `${pipHeight}px` }
-                : undefined
+                : webFsRotation !== 0
+                  ? {
+                      position: 'fixed',
+                      top: '50%',
+                      left: '50%',
+                      width: '100dvh',
+                      height: '100dvw',
+                      transform: `translate(-50%, -50%) rotate(${webFsRotation}deg)`,
+                      transformOrigin: 'center center',
+                      zIndex: 50,
+                    }
+                  : undefined
             }
             className={
               isPipActive
                 ? 'group/pip fixed bottom-4 left-4 z-40 overflow-hidden rounded-card border border-base-600 bg-black shadow-card'
                 : isWebFullscreen
-                  ? `fixed inset-0 z-50 flex h-[100dvh] w-screen flex-col bg-black ${
-                      showFsControls ? '' : 'cursor-none'
-                    }`
+                  ? `${
+                      webFsRotation !== 0 ? '' : 'fixed inset-0 z-50 h-[100dvh] w-screen '
+                    }flex flex-col bg-black ${showFsControls ? '' : 'cursor-none'}`
                   : isFullscreen
                     ? `relative flex h-full w-full flex-col bg-black ${
                         showFsControls ? '' : 'cursor-none'
@@ -827,15 +889,20 @@ export function VideoPlayer({
                 activeCue={captions.activeCue}
                 error={null}
                 isFullscreen={isFullscreen}
+                isRotated={webFsRotation !== 0}
                 showFsControls={showFsControls}
                 isPipActive={isPipActive}
               />
 
               {isFullscreen && (
                 <div
-                  className={`pointer-events-none absolute inset-x-0 top-0 z-10 bg-gradient-to-b from-black/75 via-black/30 to-transparent pb-8 pl-[max(1.25rem,env(safe-area-inset-left))] pr-[max(1.25rem,env(safe-area-inset-right))] pt-[max(1rem,env(safe-area-inset-top))] transition-opacity duration-200 ${
-                    showFsControls ? 'opacity-100' : 'opacity-0'
-                  }`}
+                  className={`pointer-events-none absolute inset-x-0 top-0 z-10 bg-gradient-to-b from-black/75 via-black/30 to-transparent pb-8 transition-opacity duration-200 ${
+                    webFsRotation === 90
+                      ? 'pl-[max(1.25rem,env(safe-area-inset-top))] pr-[max(1.25rem,env(safe-area-inset-bottom))] pt-[max(1rem,env(safe-area-inset-right))]'
+                      : webFsRotation === -90
+                        ? 'pl-[max(1.25rem,env(safe-area-inset-bottom))] pr-[max(1.25rem,env(safe-area-inset-top))] pt-[max(1rem,env(safe-area-inset-left))]'
+                        : 'pl-[max(1.25rem,env(safe-area-inset-left))] pr-[max(1.25rem,env(safe-area-inset-right))] pt-[max(1rem,env(safe-area-inset-top))]'
+                  } ${showFsControls ? 'opacity-100' : 'opacity-0'}`}
                 >
                   <p className="truncate text-sm font-medium text-neutral-100 drop-shadow">
                     {video.name}
@@ -953,9 +1020,13 @@ export function VideoPlayer({
                 }}
                 className={
                   isFullscreen
-                    ? `absolute inset-x-0 bottom-0 z-20 pb-[max(1rem,env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] transition-opacity duration-200 ${
-                        showFsControls ? 'opacity-100' : 'pointer-events-none opacity-0'
-                      }`
+                    ? `absolute inset-x-0 bottom-0 z-20 transition-opacity duration-200 ${
+                        webFsRotation === 90
+                          ? 'pb-[max(1rem,env(safe-area-inset-left))] pl-[max(1rem,env(safe-area-inset-top))] pr-[max(1rem,env(safe-area-inset-bottom))]'
+                          : webFsRotation === -90
+                            ? 'pb-[max(1rem,env(safe-area-inset-right))] pl-[max(1rem,env(safe-area-inset-bottom))] pr-[max(1rem,env(safe-area-inset-top))]'
+                            : 'pb-[max(1rem,env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))]'
+                      } ${showFsControls ? 'opacity-100' : 'pointer-events-none opacity-0'}`
                     : ''
                 }
               >
@@ -966,6 +1037,7 @@ export function VideoPlayer({
                   duration={duration}
                   playbackRate={playbackRate}
                   isFullscreen={isFullscreen}
+                  rotationDeg={webFsRotation}
                   isPipSupported={isPipSupported}
                   isPipActive={isPipActive}
                   sizePreset={sizeSetting.preset}
