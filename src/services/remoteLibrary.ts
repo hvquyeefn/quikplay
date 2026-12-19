@@ -93,3 +93,38 @@ export async function matchRemoteFolder(
     // Non-fatal: remote sharing is best-effort when running locally.
   }
 }
+
+export function getSharedThumbnailUrl(videoId: string): string {
+  return `/__quikplay_remote/thumbnails/${encodeURIComponent(videoId)}`;
+}
+
+export async function fetchSharedThumbnailIds(): Promise<Set<string>> {
+  try {
+    const res = await fetch('/__quikplay_remote/thumbnails', { cache: 'no-store' });
+    if (!res.ok) return new Set();
+    const data = await parseJsonResponse<{ ids?: string[] }>(res);
+    return new Set(Array.isArray(data.ids) ? data.ids : []);
+  } catch {
+    return new Set();
+  }
+}
+
+export async function uploadSharedThumbnail(videoId: string, blob: Blob): Promise<void> {
+  try {
+    await fetch(getSharedThumbnailUrl(videoId), {
+      method: 'PUT',
+      headers: { 'Content-Type': blob.type || 'image/jpeg' },
+      body: blob,
+    });
+  } catch {
+    // Non-fatal
+  }
+}
+
+export async function deleteSharedThumbnail(videoId: string): Promise<void> {
+  try {
+    await fetch(getSharedThumbnailUrl(videoId), { method: 'DELETE' });
+  } catch {
+    // Non-fatal
+  }
+}

@@ -6,7 +6,14 @@ import {
   scanDirectory,
 } from '../services/fileSystem';
 import { computeLegacyVideoIds } from '../services/videoIdentifier';
-import { matchRemoteFolder, type RemoteLibraryResponse } from '../services/remoteLibrary';
+import {
+  deleteSharedThumbnail,
+  fetchSharedThumbnailIds,
+  getSharedThumbnailUrl,
+  matchRemoteFolder,
+  uploadSharedThumbnail,
+  type RemoteLibraryResponse,
+} from '../services/remoteLibrary';
 import { generateThumbnail, readVideoDuration, THUMBNAIL_VERSION } from '../services/thumbnail';
 import { captionStore, progressStore, thumbnailStore, videoStore } from '../services/indexedDb';
 import { subscribeRemoteDbUpdate, syncSharedDatabase } from '../services/sharedDbSync';
@@ -304,6 +311,9 @@ export function useVideoLibrary({ directoryHandle, remoteLibrary = null }: UseVi
     });
 
     async function ensureThumbnailsAndDurations() {
+      const sharedIds = await fetchSharedThumbnailIds();
+      if (cancelled) return;
+
       for (const video of prioritized) {
         if (cancelled) return;
 
@@ -323,12 +333,35 @@ export function useVideoLibrary({ directoryHandle, remoteLibrary = null }: UseVi
           const allowRemoteFetch = Boolean(video.handle) || isCurrentDirVideo;
 
           if (needsThumbnail) {
+            // On mobile/remote mode, always prefer the exact thumbnail synced from the host MacBook.
+            if (!video.handle && sharedIds.has(video.id)) {
+              const sharedUrl = getSharedThumbnailUrl(video.id);
+              setThumbnailUrls((prev) => ({ ...prev, [video.id]: sharedUrl }));
+
+              if (needsDuration && allowRemoteFetch) {
+                const mediaSource = await getMediaSource();
+                if (cancelled || !mediaSource) return;
+                const duration = await readVideoDuration(mediaSource);
+                if (cancelled) return;
+                attemptedDurationRef.current.add(video.id);
+                if (duration != null) {
+                  await updateVideoDuration(video.id, duration);
+                }
+              }
+              continue;
+            }
+
             const cached = await thumbnailStore.get(video.id);
             if (cancelled) return;
 
             if (cached && cached.version === THUMBNAIL_VERSION) {
               const url = URL.createObjectURL(cached.blob);
               setThumbnailUrls((prev) => ({ ...prev, [video.id]: url }));
+
+              if (video.handle && !sharedIds.has(video.id)) {
+                sharedIds.add(video.id);
+                void uploadSharedThumbnail(video.id, cached.blob);
+              }
 
               if (needsDuration && allowRemoteFetch) {
                 const mediaSource = await getMediaSource();
@@ -360,6 +393,10 @@ export function useVideoLibrary({ directoryHandle, remoteLibrary = null }: UseVi
               });
               const url = URL.createObjectURL(blob);
               setThumbnailUrls((prev) => ({ ...prev, [video.id]: url }));
+              if (!sharedIds.has(video.id)) {
+                sharedIds.add(video.id);
+                void uploadSharedThumbnail(video.id, blob);
+              }
             } else if (cached) {
               const url = URL.createObjectURL(cached.blob);
               setThumbnailUrls((prev) => ({ ...prev, [video.id]: url }));
@@ -480,6 +517,7 @@ export function useVideoLibrary({ directoryHandle, remoteLibrary = null }: UseVi
           progressStore.delete(video.id),
           thumbnailStore.delete(video.id),
           captionStore.delete(video.id),
+          deleteSharedThumbnail(video.id),
         ]);
       }
     },
