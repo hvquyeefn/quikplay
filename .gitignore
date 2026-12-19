@@ -6,5 +6,6 @@ dist
 vite.config.d.ts
 .quikplay-db.json
 .quikplay-db.json.*.tmp
+.quikplay-thumbnails
 __pycache__/
 *.pyc

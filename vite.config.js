@@ -64,6 +64,8 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 var DB_FILE = path.resolve(process.cwd(), '.quikplay-db.json');
+var THUMBNAILS_DIR = path.resolve(process.cwd(), '.quikplay-thumbnails');
+var SAFE_VIDEO_ID_RE = /^[a-zA-Z0-9_-]+$/;
 function createEmptyDb() {
     return {
         version: 1,
@@ -1121,6 +1123,104 @@ function attachRemoteMediaMiddleware(middlewares) {
                 res.end('WEBVTT\n\n');
             });
             return;
+        }
+        if (req.method === 'GET' && endpoint === '/thumbnails') {
+            void fs
+                .readdir(THUMBNAILS_DIR)
+                .then(function (files) {
+                var ids = files
+                    .filter(function (f) { return f.endsWith('.jpg'); })
+                    .map(function (f) { return f.slice(0, -4); })
+                    .filter(function (id) { return SAFE_VIDEO_ID_RE.test(id); });
+                sendJson(res, 200, { ids: ids });
+            })
+                .catch(function () {
+                sendJson(res, 200, { ids: [] });
+            });
+            return;
+        }
+        if (endpoint.startsWith('/thumbnails/')) {
+            var videoId = decodeURIComponent(endpoint.slice('/thumbnails/'.length));
+            if (!SAFE_VIDEO_ID_RE.test(videoId)) {
+                sendJson(res, 400, { error: 'Invalid video ID' });
+                return;
+            }
+            var thumbPath_1 = path.join(THUMBNAILS_DIR, "".concat(videoId, ".jpg"));
+            if (req.method === 'GET' || req.method === 'HEAD') {
+                void fs
+                    .readFile(thumbPath_1)
+                    .then(function (buf) {
+                    res.statusCode = 200;
+                    res.setHeader('Content-Type', 'image/jpeg');
+                    res.setHeader('Content-Length', String(buf.length));
+                    res.setHeader('Cache-Control', 'no-cache');
+                    if (req.method === 'HEAD')
+                        res.end();
+                    else
+                        res.end(buf);
+                })
+                    .catch(function () {
+                    res.statusCode = 404;
+                    res.end();
+                });
+                return;
+            }
+            if (req.method === 'PUT' || req.method === 'POST') {
+                var chunks_1 = [];
+                var total_1 = 0;
+                var maxBytes_1 = 2 * 1024 * 1024;
+                var aborted_1 = false;
+                req.on('data', function (chunk) {
+                    if (aborted_1)
+                        return;
+                    total_1 += chunk.length;
+                    if (total_1 > maxBytes_1) {
+                        aborted_1 = true;
+                        sendJson(res, 413, { error: 'Thumbnail too large' });
+                        req.destroy();
+                        return;
+                    }
+                    chunks_1.push(chunk);
+                });
+                req.on('end', function () {
+                    if (aborted_1)
+                        return;
+                    var body = Buffer.concat(chunks_1);
+                    if (body.length === 0) {
+                        sendJson(res, 400, { error: 'Empty thumbnail payload' });
+                        return;
+                    }
+                    void (function () { return __awaiter(_this, void 0, void 0, function () {
+                        var tmpPath;
+                        return __generator(this, function (_a) {
+                            switch (_a.label) {
+                                case 0: return [4 /*yield*/, fs.mkdir(THUMBNAILS_DIR, { recursive: true })];
+                                case 1:
+                                    _a.sent();
+                                    tmpPath = "".concat(thumbPath_1, ".").concat(process.pid, ".").concat(Date.now(), ".tmp");
+                                    return [4 /*yield*/, fs.writeFile(tmpPath, body)];
+                                case 2:
+                                    _a.sent();
+                                    return [4 /*yield*/, fs.rename(tmpPath, thumbPath_1)];
+                                case 3:
+                                    _a.sent();
+                                    sendJson(res, 200, { ok: true });
+                                    return [2 /*return*/];
+                            }
+                        });
+                    }); })().catch(function (err) {
+                        sendJson(res, 500, { error: err instanceof Error ? err.message : 'Save failed' });
+                    });
+                });
+                return;
+            }
+            if (req.method === 'DELETE') {
+                void fs
+                    .unlink(thumbPath_1)
+                    .catch(function () { })
+                    .then(function () { return sendJson(res, 200, { ok: true }); });
+                return;
+            }
         }
         sendJson(res, 404, { error: 'Unknown remote endpoint' });
     });
