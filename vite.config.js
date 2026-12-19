@@ -45,11 +45,21 @@ var __generator = (this && this.__generator) || function (thisArg, body) {
         if (op[0] & 5) throw op[1]; return { value: op[0] ? op[1] : void 0, done: true };
     }
 };
+var __spreadArray = (this && this.__spreadArray) || function (to, from, pack) {
+    if (pack || arguments.length === 2) for (var i = 0, l = from.length, ar; i < l; i++) {
+        if (ar || !(i in from)) {
+            if (!ar) ar = Array.prototype.slice.call(from, 0, i);
+            ar[i] = from[i];
+        }
+    }
+    return to.concat(ar || Array.prototype.slice.call(from));
+};
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { execFile, spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
-import { closeSync, openSync } from 'node:fs';
+import { closeSync, createReadStream, openSync } from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -114,17 +124,7 @@ function writeSharedDb(db) {
 }
 function mergeSharedDb(current, incoming) {
     var _a, _b, _c, _d, _e, _f, _g, _h, _j, _k, _l, _m, _o, _p, _q, _r, _s;
-    var next = {
-        version: 1,
-        videos: __assign({}, current.videos),
-        progress: __assign({}, current.progress),
-        captions: __assign({}, current.captions),
-        settings: __assign({}, current.settings),
-        prefs: __assign({}, current.prefs),
-        deletedVideos: __assign({}, current.deletedVideos),
-        deletedProgress: __assign({}, current.deletedProgress),
-        deletedCaptions: __assign({}, current.deletedCaptions),
-    };
+    var next = __assign(__assign({ version: 1 }, (current.mediaRoot ? { mediaRoot: current.mediaRoot } : {})), { videos: __assign({}, current.videos), progress: __assign({}, current.progress), captions: __assign({}, current.captions), settings: __assign({}, current.settings), prefs: __assign({}, current.prefs), deletedVideos: __assign({}, current.deletedVideos), deletedProgress: __assign({}, current.deletedProgress), deletedCaptions: __assign({}, current.deletedCaptions) });
     if (incoming.deletedVideos) {
         for (var _i = 0, _t = Object.entries(incoming.deletedVideos); _i < _t.length; _i++) {
             var _u = _t[_i], id = _u[0], deletedAt = _u[1];
@@ -239,7 +239,7 @@ function mergeSharedDb(current, incoming) {
     }
     return next;
 }
-function readJsonBody(req) {
+function readJsonPayload(req) {
     return new Promise(function (resolve, reject) {
         var chunks = [];
         var totalBytes = 0;
@@ -256,13 +256,791 @@ function readJsonBody(req) {
         req.on('end', function () {
             try {
                 var text = Buffer.concat(chunks).toString('utf8');
-                resolve(text ? JSON.parse(text) : {});
+                resolve((text ? JSON.parse(text) : {}));
             }
             catch (err) {
                 reject(err);
             }
         });
         req.on('error', reject);
+    });
+}
+var REMOTE_VIDEO_EXTENSIONS = new Set(['.mp4', '.webm', '.mkv', '.mov', '.m4v', '.avi']);
+var VIDEO_MIME_TYPES = {
+    '.mp4': 'video/mp4',
+    '.m4v': 'video/mp4',
+    '.mov': 'video/quicktime',
+    '.webm': 'video/webm',
+    '.mkv': 'video/x-matroska',
+    '.avi': 'video/x-msvideo',
+};
+function sendJson(res, statusCode, data) {
+    res.statusCode = statusCode;
+    res.setHeader('Content-Type', 'application/json');
+    res.setHeader('Cache-Control', 'no-store');
+    res.end(JSON.stringify(data));
+}
+function isLoopbackRemoteAddress(addr) {
+    if (!addr)
+        return false;
+    return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
+}
+function getLanUrls(port) {
+    var urls = [];
+    var seen = new Set();
+    var addUrl = function (url) {
+        if (!seen.has(url)) {
+            seen.add(url);
+            urls.push(url);
+        }
+    };
+    var interfaces = os.networkInterfaces();
+    var preferredOrder = ['en0', 'en1'];
+    var entries = Object.entries(interfaces).sort(function (_a, _b) {
+        var a = _a[0];
+        var b = _b[0];
+        var ai = preferredOrder.indexOf(a);
+        var bi = preferredOrder.indexOf(b);
+        if (ai !== -1 || bi !== -1) {
+            return (ai === -1 ? 999 : ai) - (bi === -1 ? 999 : bi);
+        }
+        return a.localeCompare(b);
+    });
+    for (var _i = 0, entries_1 = entries; _i < entries_1.length; _i++) {
+        var _a = entries_1[_i], addrs = _a[1];
+        if (!addrs)
+            continue;
+        for (var _b = 0, addrs_1 = addrs; _b < addrs_1.length; _b++) {
+            var info = addrs_1[_b];
+            if (info.family === 'IPv4' && !info.internal) {
+                addUrl("http://".concat(info.address, ":").concat(port));
+            }
+        }
+    }
+    var host = os.hostname().trim();
+    if (host) {
+        var localHost = host.endsWith('.local') ? host : "".concat(host, ".local");
+        addUrl("http://".concat(localHost, ":").concat(port));
+    }
+    return urls;
+}
+function isExistingDirectory(dirPath) {
+    return __awaiter(this, void 0, void 0, function () {
+        var normalized, st, _a;
+        return __generator(this, function (_b) {
+            switch (_b.label) {
+                case 0:
+                    if (!dirPath || !dirPath.trim())
+                        return [2 /*return*/, null];
+                    normalized = path.resolve(dirPath.trim());
+                    _b.label = 1;
+                case 1:
+                    _b.trys.push([1, 3, , 4]);
+                    return [4 /*yield*/, fs.stat(normalized)];
+                case 2:
+                    st = _b.sent();
+                    return [2 /*return*/, st.isDirectory() ? normalized : null];
+                case 3:
+                    _a = _b.sent();
+                    return [2 /*return*/, null];
+                case 4: return [2 /*return*/];
+            }
+        });
+    });
+}
+function matchesSamplesInDir(dirPath, samples) {
+    return __awaiter(this, void 0, void 0, function () {
+        var _i, samples_1, sample, rel, candidate, st, _a;
+        return __generator(this, function (_b) {
+            switch (_b.label) {
+                case 0:
+                    if (samples.length === 0)
+                        return [2 /*return*/, false];
+                    _i = 0, samples_1 = samples;
+                    _b.label = 1;
+                case 1:
+                    if (!(_i < samples_1.length)) return [3 /*break*/, 6];
+                    sample = samples_1[_i];
+                    rel = sample.relativePath.split('/').filter(Boolean);
+                    if (rel.length === 0)
+                        return [2 /*return*/, false];
+                    candidate = path.join.apply(path, __spreadArray([dirPath], rel, false));
+                    _b.label = 2;
+                case 2:
+                    _b.trys.push([2, 4, , 5]);
+                    return [4 /*yield*/, fs.stat(candidate)];
+                case 3:
+                    st = _b.sent();
+                    if (!st.isFile() || st.size !== sample.size)
+                        return [2 /*return*/, false];
+                    return [3 /*break*/, 5];
+                case 4:
+                    _a = _b.sent();
+                    return [2 /*return*/, false];
+                case 5:
+                    _i++;
+                    return [3 /*break*/, 1];
+                case 6: return [2 /*return*/, true];
+            }
+        });
+    });
+}
+function findMatchingDirectory(samples, expectedName) {
+    return __awaiter(this, void 0, void 0, function () {
+        function walk(dir, depth, maxDepth) {
+            return __awaiter(this, void 0, void 0, function () {
+                var resolved, _a, entries, _b, _i, entries_2, entry, found;
+                return __generator(this, function (_c) {
+                    switch (_c.label) {
+                        case 0:
+                            resolved = path.resolve(dir);
+                            if (visited.has(resolved))
+                                return [2 /*return*/, null];
+                            visited.add(resolved);
+                            _a = (!expectedName || path.basename(resolved) === expectedName);
+                            if (!_a) return [3 /*break*/, 2];
+                            return [4 /*yield*/, matchesSamplesInDir(resolved, samples)];
+                        case 1:
+                            _a = (_c.sent());
+                            _c.label = 2;
+                        case 2:
+                            if (_a) {
+                                return [2 /*return*/, resolved];
+                            }
+                            if (depth >= maxDepth)
+                                return [2 /*return*/, null];
+                            _c.label = 3;
+                        case 3:
+                            _c.trys.push([3, 5, , 6]);
+                            return [4 /*yield*/, fs.readdir(resolved, { withFileTypes: true })];
+                        case 4:
+                            entries = _c.sent();
+                            return [3 /*break*/, 6];
+                        case 5:
+                            _b = _c.sent();
+                            return [2 /*return*/, null];
+                        case 6:
+                            _i = 0, entries_2 = entries;
+                            _c.label = 7;
+                        case 7:
+                            if (!(_i < entries_2.length)) return [3 /*break*/, 10];
+                            entry = entries_2[_i];
+                            if (!entry.isDirectory())
+                                return [3 /*break*/, 9];
+                            if (entry.name.startsWith('.') || skippedNames.has(entry.name))
+                                return [3 /*break*/, 9];
+                            return [4 /*yield*/, walk(path.join(resolved, entry.name), depth + 1, maxDepth)];
+                        case 8:
+                            found = _c.sent();
+                            if (found)
+                                return [2 /*return*/, found];
+                            _c.label = 9;
+                        case 9:
+                            _i++;
+                            return [3 /*break*/, 7];
+                        case 10: return [2 /*return*/, null];
+                    }
+                });
+            });
+        }
+        var home, icloudDrive, searchRoots, skippedNames, visited, _i, searchRoots_1, root, exists, found;
+        return __generator(this, function (_a) {
+            switch (_a.label) {
+                case 0:
+                    if (samples.length === 0)
+                        return [2 /*return*/, null];
+                    home = os.homedir();
+                    icloudDrive = path.join(home, 'Library', 'Mobile Documents', 'com~apple~CloudDocs');
+                    searchRoots = [
+                        { dir: path.join(home, 'Movies'), maxDepth: 3 },
+                        { dir: path.join(home, 'Downloads'), maxDepth: 3 },
+                        { dir: path.join(home, 'Desktop'), maxDepth: 3 },
+                        { dir: path.join(home, 'Documents'), maxDepth: 3 },
+                        { dir: icloudDrive, maxDepth: 3 },
+                        { dir: home, maxDepth: 2 },
+                        { dir: '/Volumes', maxDepth: 2 },
+                    ];
+                    skippedNames = new Set([
+                        'Library',
+                        'Applications',
+                        'node_modules',
+                        '.git',
+                        '.Trash',
+                        'Pictures',
+                        'Music',
+                    ]);
+                    visited = new Set();
+                    _i = 0, searchRoots_1 = searchRoots;
+                    _a.label = 1;
+                case 1:
+                    if (!(_i < searchRoots_1.length)) return [3 /*break*/, 5];
+                    root = searchRoots_1[_i];
+                    return [4 /*yield*/, isExistingDirectory(root.dir)];
+                case 2:
+                    exists = _a.sent();
+                    if (!exists)
+                        return [3 /*break*/, 4];
+                    return [4 /*yield*/, walk(exists, 0, root.maxDepth)];
+                case 3:
+                    found = _a.sent();
+                    if (found)
+                        return [2 /*return*/, found];
+                    _a.label = 4;
+                case 4:
+                    _i++;
+                    return [3 /*break*/, 1];
+                case 5: return [2 /*return*/, null];
+            }
+        });
+    });
+}
+function resolveActiveMediaRoot(db) {
+    return __awaiter(this, void 0, void 0, function () {
+        var fromEnv, fromDb, dbVideos, discovered;
+        var _this = this;
+        var _a;
+        return __generator(this, function (_b) {
+            switch (_b.label) {
+                case 0: return [4 /*yield*/, isExistingDirectory(process.env.QUIKPLAY_MEDIA_ROOT)];
+                case 1:
+                    fromEnv = _b.sent();
+                    if (fromEnv)
+                        return [2 /*return*/, fromEnv];
+                    return [4 /*yield*/, isExistingDirectory(db.mediaRoot)];
+                case 2:
+                    fromDb = _b.sent();
+                    if (fromDb)
+                        return [2 /*return*/, fromDb];
+                    dbVideos = Object.values((_a = db.videos) !== null && _a !== void 0 ? _a : {})
+                        .filter(function (v) {
+                        return typeof v.relativePath === 'string' &&
+                            v.relativePath.length > 0 &&
+                            typeof v.size === 'number';
+                    })
+                        .slice(0, 3);
+                    if (dbVideos.length === 0)
+                        return [2 /*return*/, null];
+                    return [4 /*yield*/, findMatchingDirectory(dbVideos.map(function (v) { return ({ relativePath: v.relativePath, size: v.size }); }))];
+                case 3:
+                    discovered = _b.sent();
+                    if (!discovered) return [3 /*break*/, 5];
+                    return [4 /*yield*/, runSerialized(function () { return __awaiter(_this, void 0, void 0, function () {
+                            var latest;
+                            return __generator(this, function (_a) {
+                                switch (_a.label) {
+                                    case 0: return [4 /*yield*/, readSharedDb()];
+                                    case 1:
+                                        latest = _a.sent();
+                                        latest.mediaRoot = discovered;
+                                        return [4 /*yield*/, writeSharedDb(latest)];
+                                    case 2:
+                                        _a.sent();
+                                        return [2 /*return*/];
+                                }
+                            });
+                        }); })];
+                case 4:
+                    _b.sent();
+                    _b.label = 5;
+                case 5: return [2 /*return*/, discovered];
+            }
+        });
+    });
+}
+function computeCanonicalVideoId(name, size, lastModified) {
+    return crypto
+        .createHash('sha256')
+        .update("".concat(name, "|").concat(size, "|").concat(lastModified))
+        .digest('hex');
+}
+function scanRemoteMediaRoot(mediaRoot, db) {
+    return __awaiter(this, void 0, void 0, function () {
+        function walk(absDir, relDir) {
+            return __awaiter(this, void 0, void 0, function () {
+                var entries, _a, _loop_1, _i, entries_3, entry;
+                return __generator(this, function (_b) {
+                    switch (_b.label) {
+                        case 0:
+                            _b.trys.push([0, 2, , 3]);
+                            return [4 /*yield*/, fs.readdir(absDir, { withFileTypes: true })];
+                        case 1:
+                            entries = _b.sent();
+                            return [3 /*break*/, 3];
+                        case 2:
+                            _a = _b.sent();
+                            return [2 /*return*/];
+                        case 3:
+                            _loop_1 = function (entry) {
+                                var absPath, relPath, ext, st, mtimeMs_1, matches, matchedExisting, lastModified, id, _c;
+                                return __generator(this, function (_d) {
+                                    switch (_d.label) {
+                                        case 0:
+                                            if (entry.name.startsWith('.'))
+                                                return [2 /*return*/, "continue"];
+                                            absPath = path.join(absDir, entry.name);
+                                            relPath = relDir ? "".concat(relDir, "/").concat(entry.name) : entry.name;
+                                            if (!entry.isDirectory()) return [3 /*break*/, 2];
+                                            folders.push({
+                                                name: entry.name,
+                                                relativePath: relPath,
+                                                parentPath: relDir,
+                                            });
+                                            return [4 /*yield*/, walk(absPath, relPath)];
+                                        case 1:
+                                            _d.sent();
+                                            return [3 /*break*/, 6];
+                                        case 2:
+                                            if (!entry.isFile()) return [3 /*break*/, 6];
+                                            ext = path.extname(entry.name).toLowerCase();
+                                            if (!REMOTE_VIDEO_EXTENSIONS.has(ext))
+                                                return [2 /*return*/, "continue"];
+                                            _d.label = 3;
+                                        case 3:
+                                            _d.trys.push([3, 5, , 6]);
+                                            return [4 /*yield*/, fs.stat(absPath)];
+                                        case 4:
+                                            st = _d.sent();
+                                            mtimeMs_1 = Math.trunc(st.mtimeMs);
+                                            matches = byFingerprint.get("".concat(entry.name, "|").concat(st.size));
+                                            matchedExisting = matches === null || matches === void 0 ? void 0 : matches.find(function (m) { return Math.abs(m.lastModified - mtimeMs_1) <= 1000; });
+                                            lastModified = matchedExisting ? matchedExisting.lastModified : mtimeMs_1;
+                                            id = matchedExisting
+                                                ? matchedExisting.id
+                                                : computeCanonicalVideoId(entry.name, st.size, lastModified);
+                                            videos.push({
+                                                id: id,
+                                                name: entry.name,
+                                                relativePath: relPath,
+                                                size: st.size,
+                                                lastModified: lastModified,
+                                                streamUrl: "/__quikplay_remote/media?path=".concat(encodeURIComponent(relPath)),
+                                            });
+                                            return [3 /*break*/, 6];
+                                        case 5:
+                                            _c = _d.sent();
+                                            return [3 /*break*/, 6];
+                                        case 6: return [2 /*return*/];
+                                    }
+                                });
+                            };
+                            _i = 0, entries_3 = entries;
+                            _b.label = 4;
+                        case 4:
+                            if (!(_i < entries_3.length)) return [3 /*break*/, 7];
+                            entry = entries_3[_i];
+                            return [5 /*yield**/, _loop_1(entry)];
+                        case 5:
+                            _b.sent();
+                            _b.label = 6;
+                        case 6:
+                            _i++;
+                            return [3 /*break*/, 4];
+                        case 7: return [2 /*return*/];
+                    }
+                });
+            });
+        }
+        var folders, videos, dbVideoList, byFingerprint, _i, dbVideoList_1, item, key, list;
+        var _a, _b;
+        return __generator(this, function (_c) {
+            switch (_c.label) {
+                case 0:
+                    folders = [];
+                    videos = [];
+                    dbVideoList = Object.values((_a = db.videos) !== null && _a !== void 0 ? _a : {});
+                    byFingerprint = new Map();
+                    for (_i = 0, dbVideoList_1 = dbVideoList; _i < dbVideoList_1.length; _i++) {
+                        item = dbVideoList_1[_i];
+                        if (typeof item.id === 'string' &&
+                            typeof item.name === 'string' &&
+                            typeof item.size === 'number' &&
+                            typeof item.lastModified === 'number') {
+                            key = "".concat(item.name, "|").concat(item.size);
+                            list = (_b = byFingerprint.get(key)) !== null && _b !== void 0 ? _b : [];
+                            list.push({ id: item.id, lastModified: item.lastModified });
+                            byFingerprint.set(key, list);
+                        }
+                    }
+                    return [4 /*yield*/, walk(mediaRoot, '')];
+                case 1:
+                    _c.sent();
+                    return [2 /*return*/, { folders: folders, videos: videos }];
+            }
+        });
+    });
+}
+function attachRemoteMediaMiddleware(middlewares) {
+    var _this = this;
+    middlewares.use(function (req, res, next) {
+        var _a, _b;
+        var rawUrl = (_a = req.url) !== null && _a !== void 0 ? _a : '';
+        var _c = rawUrl.split('?'), urlPath = _c[0], _d = _c[1], queryString = _d === void 0 ? '' : _d;
+        if (!urlPath.startsWith('/__quikplay_remote/')) {
+            next();
+            return;
+        }
+        var endpoint = urlPath.slice('/__quikplay_remote'.length);
+        if (req.method === 'GET' && endpoint === '/info') {
+            void runSerialized(function () { return readSharedDb(); })
+                .then(function (db) { return __awaiter(_this, void 0, void 0, function () {
+                var mediaRoot, portHeader, port;
+                var _a;
+                return __generator(this, function (_b) {
+                    switch (_b.label) {
+                        case 0: return [4 /*yield*/, resolveActiveMediaRoot(db)];
+                        case 1:
+                            mediaRoot = _b.sent();
+                            portHeader = (_a = req.headers.host) === null || _a === void 0 ? void 0 : _a.split(':')[1];
+                            port = Number(portHeader) || 6969;
+                            sendJson(res, 200, {
+                                configured: Boolean(mediaRoot),
+                                mediaRoot: mediaRoot,
+                                folderName: mediaRoot ? path.basename(mediaRoot) : null,
+                                urls: getLanUrls(port),
+                            });
+                            return [2 /*return*/];
+                    }
+                });
+            }); })
+                .catch(function (err) {
+                sendJson(res, 500, { error: err instanceof Error ? err.message : 'Failed to load remote info' });
+            });
+            return;
+        }
+        if (req.method === 'POST' && endpoint === '/config') {
+            void readJsonPayload(req)
+                .then(function (body) { return __awaiter(_this, void 0, void 0, function () {
+                var validDir, portHeader, port;
+                var _this = this;
+                var _a;
+                return __generator(this, function (_b) {
+                    switch (_b.label) {
+                        case 0: return [4 /*yield*/, isExistingDirectory(body.mediaRoot)];
+                        case 1:
+                            validDir = _b.sent();
+                            if (!validDir) {
+                                sendJson(res, 400, { error: 'Folder path does not exist or is not a directory on this MacBook.' });
+                                return [2 /*return*/];
+                            }
+                            return [4 /*yield*/, runSerialized(function () { return __awaiter(_this, void 0, void 0, function () {
+                                    var db;
+                                    return __generator(this, function (_a) {
+                                        switch (_a.label) {
+                                            case 0: return [4 /*yield*/, readSharedDb()];
+                                            case 1:
+                                                db = _a.sent();
+                                                db.mediaRoot = validDir;
+                                                return [4 /*yield*/, writeSharedDb(db)];
+                                            case 2:
+                                                _a.sent();
+                                                return [2 /*return*/];
+                                        }
+                                    });
+                                }); })];
+                        case 2:
+                            _b.sent();
+                            portHeader = (_a = req.headers.host) === null || _a === void 0 ? void 0 : _a.split(':')[1];
+                            port = Number(portHeader) || 6969;
+                            sendJson(res, 200, {
+                                configured: true,
+                                mediaRoot: validDir,
+                                folderName: path.basename(validDir),
+                                urls: getLanUrls(port),
+                            });
+                            return [2 /*return*/];
+                    }
+                });
+            }); })
+                .catch(function (err) {
+                sendJson(res, 400, { error: err instanceof Error ? err.message : 'Invalid request' });
+            });
+            return;
+        }
+        if (req.method === 'POST' && endpoint === '/pick-folder') {
+            if (!isLoopbackRemoteAddress(req.socket.remoteAddress)) {
+                sendJson(res, 403, { error: 'Folder picker dialog can only be opened from the host MacBook.' });
+                return;
+            }
+            execFile('osascript', ['-e', 'POSIX path of (choose folder with prompt "Select video folder to share on Wi-Fi")'], function (err, stdout, stderr) {
+                if (err) {
+                    var combined = "".concat(err.message, " ").concat(stderr !== null && stderr !== void 0 ? stderr : '');
+                    if (combined.includes('User canceled') || combined.includes('-128')) {
+                        sendJson(res, 200, { cancelled: true });
+                        return;
+                    }
+                    sendJson(res, 500, { error: err.message });
+                    return;
+                }
+                var selected = stdout.trim().replace(/\/+$/, '') || '/';
+                void runSerialized(function () { return __awaiter(_this, void 0, void 0, function () {
+                    var db;
+                    return __generator(this, function (_a) {
+                        switch (_a.label) {
+                            case 0: return [4 /*yield*/, readSharedDb()];
+                            case 1:
+                                db = _a.sent();
+                                db.mediaRoot = selected;
+                                return [4 /*yield*/, writeSharedDb(db)];
+                            case 2:
+                                _a.sent();
+                                return [2 /*return*/];
+                        }
+                    });
+                }); }).then(function () {
+                    var _a;
+                    var portHeader = (_a = req.headers.host) === null || _a === void 0 ? void 0 : _a.split(':')[1];
+                    var port = Number(portHeader) || 6969;
+                    sendJson(res, 200, {
+                        cancelled: false,
+                        configured: true,
+                        mediaRoot: selected,
+                        folderName: path.basename(selected),
+                        urls: getLanUrls(port),
+                    });
+                });
+            });
+            return;
+        }
+        if (req.method === 'POST' && endpoint === '/match-folder') {
+            void readJsonPayload(req)
+                .then(function (body) { return __awaiter(_this, void 0, void 0, function () {
+                var samples, db, currentValid, _a, matchedDir;
+                var _this = this;
+                return __generator(this, function (_b) {
+                    switch (_b.label) {
+                        case 0:
+                            samples = Array.isArray(body.samples) ? body.samples.slice(0, 3) : [];
+                            if (samples.length === 0) {
+                                sendJson(res, 200, { matched: false });
+                                return [2 /*return*/];
+                            }
+                            return [4 /*yield*/, readSharedDb()];
+                        case 1:
+                            db = _b.sent();
+                            return [4 /*yield*/, isExistingDirectory(db.mediaRoot)];
+                        case 2:
+                            currentValid = _b.sent();
+                            _a = currentValid &&
+                                (!body.folderName || path.basename(currentValid) === body.folderName);
+                            if (!_a) return [3 /*break*/, 4];
+                            return [4 /*yield*/, matchesSamplesInDir(currentValid, samples)];
+                        case 3:
+                            _a = (_b.sent());
+                            _b.label = 4;
+                        case 4:
+                            if (_a) {
+                                sendJson(res, 200, {
+                                    matched: true,
+                                    mediaRoot: currentValid,
+                                    folderName: path.basename(currentValid),
+                                });
+                                return [2 /*return*/];
+                            }
+                            return [4 /*yield*/, findMatchingDirectory(samples, body.folderName)];
+                        case 5:
+                            matchedDir = _b.sent();
+                            if (!matchedDir) {
+                                sendJson(res, 200, { matched: false });
+                                return [2 /*return*/];
+                            }
+                            return [4 /*yield*/, runSerialized(function () { return __awaiter(_this, void 0, void 0, function () {
+                                    var latest;
+                                    return __generator(this, function (_a) {
+                                        switch (_a.label) {
+                                            case 0: return [4 /*yield*/, readSharedDb()];
+                                            case 1:
+                                                latest = _a.sent();
+                                                latest.mediaRoot = matchedDir;
+                                                return [4 /*yield*/, writeSharedDb(latest)];
+                                            case 2:
+                                                _a.sent();
+                                                return [2 /*return*/];
+                                        }
+                                    });
+                                }); })];
+                        case 6:
+                            _b.sent();
+                            sendJson(res, 200, {
+                                matched: true,
+                                mediaRoot: matchedDir,
+                                folderName: path.basename(matchedDir),
+                            });
+                            return [2 /*return*/];
+                    }
+                });
+            }); })
+                .catch(function () {
+                sendJson(res, 200, { matched: false });
+            });
+            return;
+        }
+        if (req.method === 'GET' && endpoint === '/library') {
+            void runSerialized(function () { return readSharedDb(); })
+                .then(function (db) { return __awaiter(_this, void 0, void 0, function () {
+                var mediaRoot, scanned;
+                return __generator(this, function (_a) {
+                    switch (_a.label) {
+                        case 0: return [4 /*yield*/, resolveActiveMediaRoot(db)];
+                        case 1:
+                            mediaRoot = _a.sent();
+                            if (!mediaRoot) {
+                                sendJson(res, 200, {
+                                    configured: false,
+                                    mediaRoot: null,
+                                    folderName: null,
+                                    folders: [],
+                                    videos: [],
+                                });
+                                return [2 /*return*/];
+                            }
+                            return [4 /*yield*/, scanRemoteMediaRoot(mediaRoot, db)];
+                        case 2:
+                            scanned = _a.sent();
+                            sendJson(res, 200, {
+                                configured: true,
+                                mediaRoot: mediaRoot,
+                                folderName: path.basename(mediaRoot),
+                                folders: scanned.folders,
+                                videos: scanned.videos,
+                            });
+                            return [2 /*return*/];
+                    }
+                });
+            }); })
+                .catch(function (err) {
+                sendJson(res, 500, { error: err instanceof Error ? err.message : 'Failed to scan library' });
+            });
+            return;
+        }
+        if ((req.method === 'GET' || req.method === 'HEAD') && endpoint === '/media') {
+            var params = new URLSearchParams(queryString);
+            var relPath_1 = (_b = params.get('path')) !== null && _b !== void 0 ? _b : '';
+            if (!relPath_1) {
+                res.statusCode = 400;
+                res.end('Missing path parameter');
+                return;
+            }
+            void runSerialized(function () { return readSharedDb(); })
+                .then(function (db) { return __awaiter(_this, void 0, void 0, function () {
+                var mediaRoot, rootReal, candidatePath, targetReal, st, ext, contentType, totalSize, rangeHeader, match, start, end, suffixLen, stream_1, stream;
+                var _a;
+                return __generator(this, function (_b) {
+                    switch (_b.label) {
+                        case 0: return [4 /*yield*/, resolveActiveMediaRoot(db)];
+                        case 1:
+                            mediaRoot = _b.sent();
+                            if (!mediaRoot) {
+                                res.statusCode = 404;
+                                res.end('No shared folder configured');
+                                return [2 /*return*/];
+                            }
+                            return [4 /*yield*/, fs.realpath(mediaRoot)];
+                        case 2:
+                            rootReal = _b.sent();
+                            candidatePath = path.resolve.apply(path, __spreadArray([rootReal], relPath_1.split('/').filter(Boolean), false));
+                            if (candidatePath !== rootReal && !candidatePath.startsWith("".concat(rootReal).concat(path.sep))) {
+                                res.statusCode = 403;
+                                res.end('Forbidden');
+                                return [2 /*return*/];
+                            }
+                            return [4 /*yield*/, fs.realpath(candidatePath)];
+                        case 3:
+                            targetReal = _b.sent();
+                            if (targetReal !== rootReal && !targetReal.startsWith("".concat(rootReal).concat(path.sep))) {
+                                res.statusCode = 403;
+                                res.end('Forbidden');
+                                return [2 /*return*/];
+                            }
+                            return [4 /*yield*/, fs.stat(targetReal)];
+                        case 4:
+                            st = _b.sent();
+                            if (!st.isFile()) {
+                                res.statusCode = 404;
+                                res.end('Not found');
+                                return [2 /*return*/];
+                            }
+                            ext = path.extname(targetReal).toLowerCase();
+                            contentType = (_a = VIDEO_MIME_TYPES[ext]) !== null && _a !== void 0 ? _a : 'application/octet-stream';
+                            totalSize = st.size;
+                            rangeHeader = req.headers.range;
+                            res.setHeader('Accept-Ranges', 'bytes');
+                            res.setHeader('Content-Type', contentType);
+                            res.setHeader('Cache-Control', 'no-store');
+                            if (rangeHeader) {
+                                match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
+                                if (!match) {
+                                    res.statusCode = 416;
+                                    res.setHeader('Content-Range', "bytes */".concat(totalSize));
+                                    res.end();
+                                    return [2 /*return*/];
+                                }
+                                start = void 0;
+                                end = void 0;
+                                if (match[1] === '' && match[2] === '') {
+                                    res.statusCode = 416;
+                                    res.setHeader('Content-Range', "bytes */".concat(totalSize));
+                                    res.end();
+                                    return [2 /*return*/];
+                                }
+                                else if (match[1] === '') {
+                                    suffixLen = Number(match[2]);
+                                    start = Math.max(0, totalSize - suffixLen);
+                                    end = totalSize - 1;
+                                }
+                                else {
+                                    start = Number(match[1]);
+                                    end = match[2] ? Math.min(totalSize - 1, Number(match[2])) : totalSize - 1;
+                                }
+                                if (start >= totalSize || start > end || !Number.isFinite(start) || !Number.isFinite(end)) {
+                                    res.statusCode = 416;
+                                    res.setHeader('Content-Range', "bytes */".concat(totalSize));
+                                    res.end();
+                                    return [2 /*return*/];
+                                }
+                                res.statusCode = 206;
+                                res.setHeader('Content-Range', "bytes ".concat(start, "-").concat(end, "/").concat(totalSize));
+                                res.setHeader('Content-Length', String(end - start + 1));
+                                if (req.method === 'HEAD') {
+                                    res.end();
+                                    return [2 /*return*/];
+                                }
+                                stream_1 = createReadStream(targetReal, { start: start, end: end });
+                                req.on('close', function () { return stream_1.destroy(); });
+                                stream_1.on('error', function () {
+                                    if (!res.headersSent)
+                                        res.statusCode = 500;
+                                    res.end();
+                                });
+                                stream_1.pipe(res);
+                                return [2 /*return*/];
+                            }
+                            res.statusCode = 200;
+                            res.setHeader('Content-Length', String(totalSize));
+                            if (req.method === 'HEAD') {
+                                res.end();
+                                return [2 /*return*/];
+                            }
+                            stream = createReadStream(targetReal);
+                            req.on('close', function () { return stream.destroy(); });
+                            stream.on('error', function () {
+                                if (!res.headersSent)
+                                    res.statusCode = 500;
+                                res.end();
+                            });
+                            stream.pipe(res);
+                            return [2 /*return*/];
+                    }
+                });
+            }); })
+                .catch(function () {
+                if (!res.headersSent) {
+                    res.statusCode = 404;
+                    res.end('File not found');
+                }
+            });
+            return;
+        }
+        sendJson(res, 404, { error: 'Unknown remote endpoint' });
     });
 }
 function attachSharedDbMiddleware(middlewares) {
@@ -290,7 +1068,7 @@ function attachSharedDbMiddleware(middlewares) {
             return;
         }
         if (req.method === 'POST' && urlPath === '/__quikplay_db/sync') {
-            void readJsonBody(req)
+            void readJsonPayload(req)
                 .then(function (payload) {
                 return runSerialized(function () { return __awaiter(_this, void 0, void 0, function () {
                     var current, merged;
@@ -679,6 +1457,7 @@ function quikplaySharedDbPlugin() {
     var _this = this;
     var registerLocalAiMiddlewares = function (middlewares) {
         attachSharedDbMiddleware(middlewares);
+        attachRemoteMediaMiddleware(middlewares);
         attachProcessControl(middlewares, {
             prefix: '/__quikplay_ollama_control/',
             urlHeader: 'x-ollama-url',
@@ -789,9 +1568,11 @@ export default defineConfig({
         target: 'esnext',
     },
     server: {
+        host: true,
         port: 6969,
     },
     preview: {
+        host: true,
         port: 6969,
         strictPort: true,
     },
