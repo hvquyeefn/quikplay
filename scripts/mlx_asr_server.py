@@ -13,6 +13,9 @@ import argparse
 import json
 import os
 import re
+import shutil
+import subprocess
+import tempfile
 import threading
 import traceback
 from collections import OrderedDict
@@ -666,6 +669,91 @@ def _split_long_segment_fast(
     return out
 
 
+def _find_ffmpeg_bin() -> Optional[str]:
+    for candidate in ("/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", shutil.which("ffmpeg")):
+        if candidate and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+def _decode_audio_slice_with_ffmpeg(
+    container_bytes: bytes,
+    target_sr: int,
+    channels: int,
+    duration_sec: float,
+    trim_lead_sec: float = 0.0,
+) -> bytes:
+    ffmpeg_bin = _find_ffmpeg_bin()
+    if not ffmpeg_bin:
+        raise RuntimeError("Local ffmpeg binary not found for resilient audio fallback.")
+
+    target_sr = max(8000, min(48000, int(target_sr)))
+    channels = 2 if int(channels) == 2 else 1
+    duration_sec = max(0.05, min(180.0, float(duration_sec)))
+    trim_lead_sec = max(0.0, min(15.0, float(trim_lead_sec)))
+    expected_frames = max(1, int(round(duration_sec * target_sr)))
+
+    fd, tmp_path = tempfile.mkstemp(prefix="quikplay-slice-", suffix=".mkv")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(container_bytes)
+
+        af_chain = (
+            f"aresample=async=1000:first_pts=0,"
+            f"atrim=start={trim_lead_sec:.4f}:duration={duration_sec:.4f},"
+            f"asetpts=PTS-STARTPTS,"
+            f"apad=whole_dur={duration_sec:.4f},"
+            f"highpass=f=55"
+        )
+        cmd = [
+            ffmpeg_bin,
+            "-nostdin",
+            "-v",
+            "error",
+            "-err_detect",
+            "ignore_err",
+            "-i",
+            tmp_path,
+            "-vn",
+            "-af",
+            af_chain,
+            "-f",
+            "f32le",
+            "-ac",
+            str(channels),
+            "-ar",
+            str(target_sr),
+            "pipe:1",
+        ]
+        proc = subprocess.run(cmd, capture_output=True, timeout=45)
+        raw_samples = np.frombuffer(proc.stdout, dtype=np.float32)
+        if raw_samples.size == 0 and proc.returncode != 0:
+            err_msg = proc.stderr.decode("utf-8", errors="replace").strip()
+            raise RuntimeError(err_msg or f"ffmpeg exited with code {proc.returncode}")
+
+        if channels == 2:
+            n_frames = raw_samples.size // 2
+            interleaved = raw_samples[: n_frames * 2].reshape(n_frames, 2)
+            if n_frames > expected_frames:
+                interleaved = interleaved[:expected_frames]
+            elif n_frames < expected_frames:
+                interleaved = np.pad(interleaved, ((0, expected_frames - n_frames), (0, 0)))
+            planar = np.ascontiguousarray(interleaved.T, dtype=np.float32)
+            return planar.tobytes()
+
+        mono = raw_samples.copy()
+        if mono.size > expected_frames:
+            mono = mono[:expected_frames]
+        elif mono.size < expected_frames:
+            mono = np.pad(mono, (0, expected_frames - mono.size))
+        return np.ascontiguousarray(mono, dtype=np.float32).tobytes()
+    finally:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+
+
 class MlxAsrHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -730,6 +818,37 @@ class MlxAsrHandler(BaseHTTPRequestHandler):
                     )
             except Exception as exc:
                 self._send_json(500, {"ok": False, "error": str(exc)})
+            return
+
+        if path == "/decode_audio":
+            try:
+                content_len = int(self.headers.get("Content-Length") or "0")
+                if content_len <= 0 or content_len > 24 * 1024 * 1024:
+                    self._send_json(400, {"error": "Invalid audio slice payload size"})
+                    return
+                slice_bytes = self.rfile.read(content_len)
+                target_sr = int(self.headers.get("X-Target-Sample-Rate") or "44100")
+                channels = int(self.headers.get("X-Target-Channels") or "2")
+                duration_sec = float(self.headers.get("X-Duration") or "60")
+                trim_lead_sec = float(self.headers.get("X-Trim-Lead") or "0")
+
+                pcm_bytes = _decode_audio_slice_with_ffmpeg(
+                    slice_bytes,
+                    target_sr=target_sr,
+                    channels=channels,
+                    duration_sec=duration_sec,
+                    trim_lead_sec=trim_lead_sec,
+                )
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(len(pcm_bytes)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(pcm_bytes)
+            except BrokenPipeError:
+                pass
+            except Exception as exc:
+                self._send_json(500, {"error": str(exc)})
             return
 
         if path == "/transcribe":
