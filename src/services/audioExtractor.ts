@@ -1,4 +1,15 @@
-import { ALL_FORMATS, AudioBufferSink, BlobSource, Input } from 'mediabunny';
+import {
+  ALL_FORMATS,
+  AudioBufferSink,
+  BlobSource,
+  BufferTarget,
+  EncodedAudioPacketSource,
+  EncodedPacketSink,
+  Input,
+  MkvOutputFormat,
+  Output,
+  type InputAudioTrack,
+} from 'mediabunny';
 
 export const WHISPER_SAMPLE_RATE = 16000;
 export const DEMUCS_SAMPLE_RATE = 44100;
@@ -470,20 +481,31 @@ export function trimChunkAtNaturalPause(
 export class VideoAudioExtractor {
   private readonly file: File;
   private input: Input | null = null;
+  private audioTrack: InputAudioTrack | null = null;
   private sink: AudioBufferSink | null = null;
   private fallbackBuffer: AudioBuffer | null = null;
   private initPromise: Promise<void> | null = null;
+  private readLock: Promise<void> = Promise.resolve();
   private disposed = false;
 
   constructor(file: File) {
     this.file = file;
   }
 
+  private withReadLock<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.readLock.then(fn, fn);
+    this.readLock = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
+
   private async ensureInitialized(): Promise<void> {
     if (this.disposed) {
       throw new Error('Audio extractor was disposed.');
     }
-    if (this.sink || this.fallbackBuffer) return;
+    if (this.sink || this.audioTrack || this.fallbackBuffer) return;
     if (this.initPromise) return this.initPromise;
 
     this.initPromise = (async () => {
@@ -498,13 +520,16 @@ export class VideoAudioExtractor {
         if (!audioTrack) {
           throw new Error('This video has no audio track.');
         }
+        this.audioTrack = audioTrack;
 
         if (await audioTrack.canDecode()) {
           this.sink = new AudioBufferSink(audioTrack);
-          return;
         }
+        // Even if WebCodecs canDecode() is false (e.g. AC-3 / E-AC-3 / DTS / exotic AAC),
+        // keep this.audioTrack so 60s chunks stream via packet-remux -> FFmpeg without loading the whole file!
+        return;
       } catch (err) {
-        // Dispose partially created input before falling back.
+        this.audioTrack = null;
         this.input?.dispose();
         this.input = null;
 
@@ -515,7 +540,7 @@ export class VideoAudioExtractor {
 
       if (this.file.size > FALLBACK_DECODE_MAX_BYTES) {
         throw new Error(
-          'Audio codec/container is not supported by WebCodecs for large-file streaming.',
+          'Audio container is not supported for large-file streaming.',
         );
       }
 
@@ -531,6 +556,172 @@ export class VideoAudioExtractor {
     })();
 
     return this.initPromise;
+  }
+
+  private async remuxAudioSliceToMkv(
+    actualStart: number,
+    actualEnd: number,
+  ): Promise<{ buffer: ArrayBuffer; trimLeadSec: number } | null> {
+    if (!this.audioTrack || this.disposed) return null;
+    const codec = await this.audioTrack.getCodec();
+    if (!codec) return null;
+    const decoderConfig = await this.audioTrack.getDecoderConfig().catch(() => null);
+
+    const packetSink = new EncodedPacketSink(this.audioTrack);
+    const queryStart = Math.max(0, actualStart - 0.12);
+    let startPacket = await packetSink.getKeyPacket(queryStart, { verifyKeyPackets: true });
+    if (!startPacket) {
+      startPacket = await packetSink.getFirstKeyPacket({ verifyKeyPackets: true });
+    }
+    if (!startPacket) {
+      startPacket = await packetSink.getFirstPacket();
+    }
+    if (!startPacket) return null;
+
+    const target = new BufferTarget();
+    const output = new Output({
+      format: new MkvOutputFormat(),
+      target,
+    });
+    const packetSource = new EncodedAudioPacketSource(codec);
+    output.addAudioTrack(packetSource);
+    await output.start();
+
+    let firstPts: number | null = null;
+    let lastRebasedPts = 0;
+    let addedCount = 0;
+
+    try {
+      for await (const pkt of packetSink.packets(startPacket)) {
+        if (this.disposed) {
+          await output.cancel().catch(() => {});
+          return null;
+        }
+        if (pkt.timestamp > actualEnd + 0.15 && addedCount > 0) {
+          break;
+        }
+        if (pkt.byteLength <= 0) continue;
+
+        if (firstPts === null) {
+          firstPts = pkt.timestamp;
+        }
+        const rawRebased = pkt.timestamp - firstPts;
+        const safePts = Math.max(lastRebasedPts, rawRebased);
+        lastRebasedPts = safePts;
+        const rebasedPacket = pkt.clone({ timestamp: safePts });
+        try {
+          await packetSource.add(
+            rebasedPacket,
+            addedCount === 0 && decoderConfig ? { decoderConfig } : undefined,
+          );
+          addedCount++;
+        } catch {
+          // Skip an individual malformed packet while keeping the rest of the slice intact.
+        }
+      }
+
+      if (addedCount === 0) {
+        await output.cancel().catch(() => {});
+        return null;
+      }
+
+      await output.finalize();
+      if (!target.buffer || target.buffer.byteLength === 0) {
+        return null;
+      }
+      const trimLeadSec = firstPts !== null ? Math.max(0, actualStart - firstPts) : 0;
+      return { buffer: target.buffer, trimLeadSec };
+    } catch {
+      await output.cancel().catch(() => {});
+      return null;
+    }
+  }
+
+  private async decodeSliceViaResilientFallback(
+    actualStart: number,
+    actualEnd: number,
+    options: AudioExtractOptions,
+  ): Promise<ExtractedAudioChunk | null> {
+    const remuxed = await this.remuxAudioSliceToMkv(actualStart, actualEnd);
+    if (!remuxed) return null;
+
+    const spanSec = actualEnd - actualStart;
+    const dstRate = options.fullBandStereo ? DEMUCS_SAMPLE_RATE : WHISPER_SAMPLE_RATE;
+    const outChannels: 1 | 2 = options.fullBandStereo ? 2 : 1;
+
+    // 1) Try local FFmpeg resilient decoder (`-err_detect ignore_err` + `aresample=async=1000`) via MLX server proxy.
+    if (typeof fetch === 'function') {
+      try {
+        const res = await fetch('/__quikplay_mlx/decode_audio', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            'X-Target-Sample-Rate': String(dstRate),
+            'X-Target-Channels': String(outChannels),
+            'X-Duration': String(spanSec),
+            'X-Trim-Lead': String(remuxed.trimLeadSec),
+          },
+          body: remuxed.buffer,
+        });
+        if (res.ok) {
+          const pcmBytes = await res.arrayBuffer();
+          if (pcmBytes.byteLength >= 4) {
+            const audio = new Float32Array(pcmBytes);
+            const perChLen = outChannels === 2 ? audio.length >>> 1 : audio.length;
+            const leftView = outChannels === 2 ? audio.subarray(0, perChLen) : audio;
+            const rightView = outChannels === 2 ? audio.subarray(perChLen) : null;
+            const stats = computeSpeechFrameStats(leftView, rightView, dstRate);
+            const silenceFactor = options.rawUncompressed || options.fullBandStereo ? 0.35 : 0.80;
+            const hasSpeechEnergy = stats.burstRms >= SILENCE_RMS_THRESHOLD * silenceFactor;
+            return {
+              audio: hasSpeechEnergy ? audio : new Float32Array(0),
+              sampleRate: dstRate,
+              channels: hasSpeechEnergy ? outChannels : 1,
+              actualStart,
+              actualEnd,
+              hasSpeechEnergy,
+            };
+          }
+        }
+      } catch {
+        // Fall through to browser WebAudio decodeAudioData on the 60s slice.
+      }
+    }
+
+    // 2) Fallback: browser AudioContext.decodeAudioData on the ~800KB remuxed slice.
+    if (typeof AudioContext !== 'undefined') {
+      const audioCtx = new AudioContext();
+      try {
+        const decoded = await audioCtx.decodeAudioData(remuxed.buffer.slice(0));
+        const sourceRate = decoded.sampleRate;
+        const len = Math.max(1, Math.ceil(spanSec * sourceRate));
+        const leftBuffer = new Float32Array(len);
+        const rightBuffer = options.fullBandStereo ? new Float32Array(len) : null;
+        mixAudioBufferSlice(
+          decoded,
+          -remuxed.trimLeadSec,
+          0,
+          spanSec,
+          leftBuffer,
+          rightBuffer,
+          sourceRate,
+        );
+        return finalizeExtractedChunk(
+          leftBuffer,
+          rightBuffer,
+          sourceRate,
+          actualStart,
+          actualEnd,
+          options,
+        );
+      } catch {
+        return null;
+      } finally {
+        await audioCtx.close().catch(() => {});
+      }
+    }
+
+    return null;
   }
 
   async getDuration(): Promise<number> {
@@ -552,6 +743,14 @@ export class VideoAudioExtractor {
   }
 
   async extractChunk(
+    startSec: number,
+    endSec: number,
+    options: AudioExtractOptions = {},
+  ): Promise<ExtractedAudioChunk> {
+    return this.withReadLock(() => this.extractChunkLocked(startSec, endSec, options));
+  }
+
+  private async extractChunkLocked(
     startSec: number,
     endSec: number,
     options: AudioExtractOptions = {},
@@ -583,29 +782,67 @@ export class VideoAudioExtractor {
       let leftBuffer: Float32Array | null = null;
       let rightBuffer: Float32Array | null = null;
       let hasAnySample = false;
+      let cursorStart = actualStart;
+      let consecutiveErrors = 0;
+      let hitDecodeError = false;
 
-      for await (const wrapped of this.sink.buffers(actualStart, actualEnd)) {
-        if (this.disposed) {
-          throw new Error('Audio extractor was disposed.');
+      // Resilient WebCodecs loop: on corrupt/spliced AAC packets ("Decoding error."),
+      // first try PTS-aligned FFmpeg packet-remux recovery; if unavailable, skip past the bad packets!
+      while (cursorStart < actualEnd - 0.04 && consecutiveErrors < 18) {
+        let lastGoodEnd = cursorStart;
+        try {
+          for await (const wrapped of this.sink.buffers(cursorStart, actualEnd)) {
+            if (this.disposed) {
+              throw new Error('Audio extractor was disposed.');
+            }
+
+            if (!sourceRate || !leftBuffer) {
+              sourceRate = wrapped.buffer.sampleRate;
+              const len = Math.max(1, Math.ceil(spanSec * sourceRate));
+              leftBuffer = new Float32Array(len);
+              rightBuffer = wantStereo ? new Float32Array(len) : null;
+            }
+
+            hasAnySample = true;
+            consecutiveErrors = 0;
+            lastGoodEnd = Math.max(lastGoodEnd, wrapped.timestamp + wrapped.duration);
+            mixAudioBufferSlice(
+              wrapped.buffer,
+              wrapped.timestamp,
+              actualStart,
+              actualEnd,
+              leftBuffer,
+              rightBuffer,
+              sourceRate,
+            );
+          }
+          break;
+        } catch (err) {
+          if (this.disposed) throw err;
+          if (err instanceof Error && err.message === 'Audio extractor was disposed.') {
+            throw err;
+          }
+
+          // On the first WebCodecs decode failure in this chunk, attempt lossless FFmpeg slice recovery
+          // so every valid audio packet right around the corrupt splice is preserved!
+          if (!hitDecodeError) {
+            hitDecodeError = true;
+            const recovered = await this.decodeSliceViaResilientFallback(
+              actualStart,
+              actualEnd,
+              options,
+            );
+            if (recovered) {
+              return recovered;
+            }
+          }
+
+          // Pure in-browser skip recovery: step past the corrupt packet range (accounting for pre-roll)
+          // while keeping exact timestamp positions in the zero-initialized PCM buffers.
+          consecutiveErrors++;
+          const skipStep = Math.min(3.0, 0.25 * Math.pow(1.55, consecutiveErrors - 1));
+          cursorStart = Math.max(cursorStart + skipStep, lastGoodEnd + 0.25);
         }
-
-        if (!sourceRate || !leftBuffer) {
-          sourceRate = wrapped.buffer.sampleRate;
-          const len = Math.max(1, Math.ceil(spanSec * sourceRate));
-          leftBuffer = new Float32Array(len);
-          rightBuffer = wantStereo ? new Float32Array(len) : null;
-        }
-
-        hasAnySample = true;
-        mixAudioBufferSlice(
-          wrapped.buffer,
-          wrapped.timestamp,
-          actualStart,
-          actualEnd,
-          leftBuffer,
-          rightBuffer,
-          sourceRate,
-        );
       }
 
       if (!hasAnySample || !leftBuffer || !sourceRate) {
@@ -627,6 +864,17 @@ export class VideoAudioExtractor {
         actualEnd,
         options,
       );
+    }
+
+    if (this.audioTrack) {
+      const recovered = await this.decodeSliceViaResilientFallback(
+        actualStart,
+        actualEnd,
+        options,
+      );
+      if (recovered) {
+        return recovered;
+      }
     }
 
     if (this.fallbackBuffer) {
@@ -659,6 +907,7 @@ export class VideoAudioExtractor {
   dispose(): void {
     this.disposed = true;
     this.sink = null;
+    this.audioTrack = null;
     this.fallbackBuffer = null;
     if (this.input) {
       this.input.dispose();
