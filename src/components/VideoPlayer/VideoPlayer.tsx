@@ -39,6 +39,7 @@ interface VideoPlayerProps {
   onDurationKnown: (videoId: string, duration: number) => void;
   onToggleCaptions: () => void;
   onUpdateCaptionSettings: (patch: Partial<CaptionSettings>) => void;
+  onRequestDelete?: (video: LibraryVideo) => void;
 }
 
 const DOUBLE_TAP_WINDOW_MS = 320;
@@ -60,6 +61,7 @@ export function VideoPlayer({
   onDurationKnown,
   onToggleCaptions,
   onUpdateCaptionSettings,
+  onRequestDelete,
 }: VideoPlayerProps) {
   const {
     videoRef,
@@ -1065,6 +1067,16 @@ export function VideoPlayer({
                     void captions.selectTrack(trackId);
                   }}
                   onExportCaptionsSrt={captions.exportSrt}
+                  onDeleteVideo={
+                    video.handle && onRequestDelete
+                      ? () => {
+                          if (isFullscreen) {
+                            void player.exitFullscreen();
+                          }
+                          onRequestDelete(video);
+                        }
+                      : undefined
+                  }
                 />
               </div>
             )}

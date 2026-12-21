@@ -548,8 +548,9 @@ export default function App() {
     setDeleteError(null);
 
     try {
-      // Release PiP and the <video> element first if the file being deleted is loaded in the player.
+      // Release fullscreen, PiP and the <video> element first if the file being deleted is loaded in the player.
       if (activeVideo && activeVideo.id === pendingDeleteVideo.id) {
+        await player.exitFullscreen();
         await player.exitPip();
         const videoEl = player.videoRef.current;
         if (videoEl) {
@@ -744,6 +745,7 @@ export default function App() {
                   onDurationKnown={handleDurationKnown}
                   onToggleCaptions={handleToggleCaptions}
                   onUpdateCaptionSettings={handleUpdateCaptionSettings}
+                  onRequestDelete={handleRequestDelete}
                 />
               </section>
 

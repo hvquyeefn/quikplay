@@ -50,6 +50,7 @@ interface VideoControlsProps {
   onUpdateCaptionSettings: (patch: Partial<CaptionSettings>) => void;
   onSelectCaptionTrack?: (trackId: string) => void;
   onExportCaptionsSrt: () => void;
+  onDeleteVideo?: () => void;
 }
 
 const SIZE_OPTIONS: { label: string; value: PlayerSizePreset }[] = [
@@ -95,6 +96,7 @@ export function VideoControls({
   onUpdateCaptionSettings,
   onSelectCaptionTrack,
   onExportCaptionsSrt,
+  onDeleteVideo,
 }: VideoControlsProps) {
   const [optionsOpen, setOptionsOpen] = useState(false);
   const [optionsView, setOptionsView] = useState<'main' | 'speed' | 'size' | 'captions'>('main');
@@ -621,6 +623,22 @@ export function VideoControls({
                         <span aria-hidden="true">›</span>
                       </span>
                     </button>
+                  )}
+                  {onDeleteVideo && (
+                    <>
+                      <div className="my-1 border-t border-white/10" />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOptionsOpen(false);
+                          onDeleteVideo();
+                        }}
+                        className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-left text-xs text-red-400 transition hover:bg-red-500/10 hover:text-red-300"
+                      >
+                        <span aria-hidden="true">🗑</span>
+                        <span>Delete video</span>
+                      </button>
+                    </>
                   )}
                 </div>
               )}
